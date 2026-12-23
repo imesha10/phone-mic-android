@@ -1,0 +1,66 @@
+<resources>
+    <string name="app_name">Phone Mic for Handy</string>
+
+    <string name="notification_channel_name">Remote Microphone Stream</string>
+    <string name="notification_channel_desc">Shows live USB or Wi-Fi connection status and microphone controls</string>
+
+    <string name="status_connected_usb">Connected (USB)</string>
+    <string name="status_connected_wifi">Connected (Wi-Fi)</string>
+    <string name="status_searching">Searching for PC…</string>
+    <string name="status_disconnected">Disconnected</string>
+
+    <string name="connected_pc_label">PC: %1$s</string>
+    <string name="device_label">Phone: %1$s</string>
+    <string name="searching_pc_hint">Looking for Handy over USB or Wi-Fi…</string>
+    <string name="disconnected_pc_hint">Tap Connect to stream to Handy on your PC</string>
+    <string name="mic_level_label">Microphone Level</string>
+
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_mute_mic">Mute Mic</string>
+    <string name="action_resume_mic">Resume Mic</string>
+    <string name="action_mute">Mute</string>
+    <string name="action_resume">Resume</string>
+
+    <string name="dictate_section_title">Remote Handy Dictation</string>
+    <string name="mode_tap_toggle">Tap to Toggle</string>
+    <string name="mode_hold_talk">Hold to Talk</string>
+    <string name="action_dictate_tap">Dictate (Tap to Toggle)</string>
+    <string name="action_dictate_hold">Hold to Dictate</string>
+
+    <string name="usb_banner_title">USB Low-Latency Setup</string>
+    <string name="usb_banner_need_dev_options">Enable Developer Options to use low-latency USB mode (Wi-Fi still works)</string>
+    <string name="usb_banner_btn_about_phone">Open About Phone</string>
+    <string name="usb_banner_dev_options_toast">Tap Software information → Build number 7 times</string>
+    <string name="usb_banner_need_usb_debug">USB Debugging is off — enable it for instant plug-and-play USB mode</string>
+    <string name="usb_banner_btn_enable_usb">Enable USB Debugging</string>
+    <string name="usb_banner_adb_timeout_tip">Tip: Turn on \'Disable ADB authorization timeout\' so USB stays paired past 7 days</string>
+    <string name="usb_banner_btn_open_setting">Open Setting</string>
+    <string name="action_dismiss">Dismiss</string>
+
+    <string name="settings_header">Settings</string>
+    <string name="settings_audio_source">Audio Source</string>
+    <string name="audio_source_voice_recognition">Voice Recognition (Recommended)</string>
+    <string name="audio_source_voice_communication">Voice Communication (Noise Suppression)</string>
+    <string name="audio_source_unprocessed">Unprocessed (Raw Mic)</string>
+    <string name="settings_pin_hint">Optional PIN (leave empty if none)</string>
+    <string name="settings_manual_ip_hint">Optional Manual PC IP (empty = auto-discover)</string>
+    <string name="settings_keep_awake">Keep screen awake while connected</string>
+    <string name="settings_usb_debug_shortcut">USB Debugging Settings</string>
+    <string name="settings_check_updates">Check for App Updates</string>
+    <string name="version_footer">Version %1$s</string>
+
+    <string name="notif_streaming_usb">Streaming via USB</string>
+    <string name="notif_streaming_wifi">Streaming via Wi-Fi</string>
+    <string name="notif_muted">Microphone Muted</string>
+    <string name="notif_searching">Searching for Handy PC…</string>
+    <string name="notif_subtitle_waiting">Waiting for Handy on USB or Wi-Fi</string>
+
+    <string name="error_mic_permission_required">Microphone permission is required to stream audio to Handy.</string>
+    <string name="error_open_browser">Unable to open download link in browser.</string>
+    <string name="update_dialog_title">Update Available</string>
+    <string name="update_dialog_body">Version %1$s is available (installed: %2$s).</string>
+    <string name="action_download_apk">Download Update</string>
+    <string name="update_up_to_date">You are already on the latest version (v%1$s).</string>
+    <string name="update_check_failed">Update check failed: %1$s</string>
+</resources>

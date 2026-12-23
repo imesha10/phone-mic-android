@@ -1,0 +1,138 @@
+name: "Android Release Build & Sign"
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional version (e.g. 1.0.0) to publish as tag v<version>"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Determine release version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT_VER="${{ inputs.release_version }}"
+          if [ -n "$INPUT_VER" ]; then
+            VERSION="${INPUT_VER#v}"
+            TAG="v${VERSION}"
+            PUBLISH="true"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            PUBLISH="true"
+          else
+            VERSION="1.0.0"
+            TAG="v${VERSION}"
+            PUBLISH="false"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VERSION}, tag=${TAG}, publish=${PUBLISH}"
+
+      - name: Decode signing keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is empty" >&2
+            exit 1
+          fi
+          KEYSTORE_FILE="${RUNNER_TEMP}/phone_mic_release.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Ensure gradlew is executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests and assemble signed release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APP_VERSION_NAME: ${{ steps.ver.outputs.version }}
+        run: ./gradlew testDebugUnitTest assembleRelease --stacktrace
+
+      - name: Verify APK signature and stage renamed APK
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$SRC_APK" ]; then
+            echo "ERROR: signed release APK not found at $SRC_APK" >&2
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$SRC_APK"
+          fi
+          STAGE_DIR="${RUNNER_TEMP}/apk-out"
+          mkdir -p "$STAGE_DIR"
+          OUT_APK="${STAGE_DIR}/phone-mic-android-v${VERSION}.apk"
+          cp "$SRC_APK" "$OUT_APK"
+          ls -lh "$OUT_APK"
+          echo "OUT_APK=${OUT_APK}" >> "$GITHUB_ENV"
+
+      - name: Clean up temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/phone_mic_release.p12"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-mic-android-v${{ steps.ver.outputs.version }}
+          path: ${{ env.OUT_APK }}
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.ver.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          NOTES="Signed release **${TAG}** of **Phone Mic for Handy** (Android 12+, USB + Wi-Fi)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT_APK" --clobber
+            gh release edit "$TAG" --title "Phone Mic for Handy ${TAG}" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" "$OUT_APK" \
+              --title "Phone Mic for Handy ${TAG}" \
+              --notes "$NOTES" \
+              --latest
+          fi

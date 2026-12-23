@@ -1,0 +1,15 @@
+<resources>
+    <color name="status_usb_bg">#D7F4E3</color>
+    <color name="status_usb_fg">#0B5D36</color>
+
+    <color name="status_wifi_bg">#D8EAFF</color>
+    <color name="status_wifi_fg">#0C4A8A</color>
+
+    <color name="status_searching_bg">#FFF0CC</color>
+    <color name="status_searching_fg">#7A4F01</color>
+
+    <color name="status_idle_bg">#E6E8EC</color>
+    <color name="status_idle_fg">#44474E</color>
+
+    <color name="launcher_bg">#1B6EF3</color>
+</resources>
