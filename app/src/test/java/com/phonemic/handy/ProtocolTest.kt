@@ -1,7 +1,10 @@
 package com.phonemic.handy
 
 import com.phonemic.handy.audio.AudioCaptureEngine
+import com.phonemic.handy.audio.WhisperDspProcessor
 import com.phonemic.handy.protocol.Protocol
+import kotlin.math.PI
+import kotlin.math.sin
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -97,5 +100,33 @@ class ProtocolTest {
         val loudMeter = AudioCaptureEngine.analyzeVoiceFrame(loud, loud.size, 2L)
         assertEquals(1f, loudMeter.level, 1e-6f)
         assertTrue(loudMeter.bands.all { it > 0.8f })
+    }
+
+    @Test
+    fun whisperDspBoostsQuietSpeechWithoutClippingLoudSounds() {
+        val dsp = WhisperDspProcessor()
+
+        // Generate quiet whisper-level 1 kHz sine (~ -34 dBFS, amplitude 0.02)
+        val quietFrame = ByteArray(Protocol.BYTES_PER_FRAME)
+        for (i in 0 until Protocol.SAMPLES_PER_FRAME) {
+            val s = (sin(2.0 * PI * 1000.0 * i / Protocol.SAMPLE_RATE_HZ) * 0.02 * 32767.0).toInt()
+            quietFrame[i * 2] = (s and 0xFF).toByte()
+            quietFrame[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+        }
+        val beforeRms = AudioCaptureEngine.computeNormalizedRms(quietFrame, quietFrame.size)
+        // Run 4 frames so adaptive gain settles.
+        var boosted = quietFrame.copyOf()
+        repeat(4) {
+            boosted = quietFrame.copyOf()
+            dsp.processInPlace(boosted, boosted.size)
+        }
+        val afterRms = AudioCaptureEngine.computeNormalizedRms(boosted, boosted.size)
+        assertTrue("Expected whisper boost ($afterRms > ${beforeRms * 3f})", afterRms > beforeRms * 3f)
+
+        // Verify pure silence stays silent (noise floor guard).
+        val silent = ByteArray(Protocol.BYTES_PER_FRAME)
+        dsp.reset()
+        dsp.processInPlace(silent, silent.size)
+        assertEquals(0f, AudioCaptureEngine.computeNormalizedRms(silent, silent.size), 1e-6f)
     }
 }

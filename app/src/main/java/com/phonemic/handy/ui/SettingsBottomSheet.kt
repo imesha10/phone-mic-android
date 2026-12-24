@@ -1,17 +1,27 @@
 package com.phonemic.handy.ui
 
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.color.MaterialColors
 import com.phonemic.handy.BuildConfig
 import com.phonemic.handy.R
 import com.phonemic.handy.databinding.BottomSheetSettingsBinding
@@ -28,6 +38,7 @@ import kotlinx.coroutines.launch
 class SettingsBottomSheet : BottomSheetDialogFragment() {
 
     interface Host {
+        fun onThemePaletteChanged(palette: ThemePalette)
         fun onDictationModeChanged(mode: DictationMode)
         fun onConnectToggleRequested()
         fun onAudioSourceUpdated()
@@ -40,6 +51,12 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
     private val binding get() = _binding!!
     private lateinit var prefs: AppPrefs
     private var currentUsbState: UsbSetupBannerState = UsbSetupBannerState.ALL_READY
+    private val themeTileViews = mutableListOf<Pair<ThemePalette, ThemeTileHolder>>()
+
+    private data class ThemeTileHolder(
+        val card: MaterialCardView,
+        val checkIcon: ImageView
+    )
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -55,7 +72,10 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         prefs = AppPrefs(requireContext())
         val host = activity as? Host
 
-        // 1. Dictation Mode selector (Tap to Toggle vs Hold to Talk).
+        // 1. Color Theme visual swatch grid (2 rows x 3 palettes).
+        buildThemeSwatchGrid(host)
+
+        // 2. Dictation Mode selector (Tap to Toggle vs Hold to Talk).
         val initialModeBtn = when (prefs.dictationMode) {
             DictationMode.TAP_TO_TOGGLE -> R.id.btnSheetModeTap
             DictationMode.HOLD_TO_TALK -> R.id.btnSheetModeHold
@@ -75,7 +95,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             host?.onDictationModeChanged(mode)
         }
 
-        // 2. Connection controls.
+        // 3. Connection controls.
         binding.btnSheetConnectToggle.setOnClickListener {
             host?.onConnectToggleRequested()
         }
@@ -91,7 +111,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             host?.onKeepScreenAwakeChanged(isChecked)
         }
 
-        // 3. USB setup helper shortcut.
+        // 4. USB setup helper shortcut.
         binding.btnSheetUsbAction.setOnClickListener {
             val ctx = requireContext()
             when (currentUsbState) {
@@ -108,7 +128,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             }
         }
 
-        // 4. Audio source dropdown + PIN + Manual IP.
+        // 5. Audio source dropdown + PIN + Manual IP.
         val sourceLabels = listOf(
             getString(R.string.audio_source_voice_recognition),
             getString(R.string.audio_source_voice_communication),
@@ -134,7 +154,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         binding.etSheetManualIp.setText(prefs.manualHostIp)
         binding.etSheetManualIp.addTextChangedListener(simpleWatcher { prefs.manualHostIp = it })
 
-        // 5. Updates, setup guide, version footer.
+        // 6. Updates, setup guide, version footer.
         binding.tvSheetVersion.text = getString(R.string.version_footer, BuildConfig.VERSION_NAME)
         binding.btnSheetCheckUpdates.setOnClickListener {
             dismiss()
@@ -168,6 +188,114 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
                     }
                 }
             }
+        }
+    }
+
+    private fun buildThemeSwatchGrid(host: Host?) {
+        val ctx = requireContext()
+        val dp = resources.displayMetrics.density
+        binding.containerThemeRows.removeAllViews()
+        themeTileViews.clear()
+
+        val selectedId = prefs.themeId
+        val rows = ThemePalettes.all.chunked(3)
+        rows.forEachIndexed { rowIndex, rowPalettes ->
+            val rowLayout = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (rowIndex > 0) topMargin = (10 * dp).toInt()
+                }
+            }
+
+            rowPalettes.forEachIndexed { colIndex, palette ->
+                val card = MaterialCardView(ctx).apply {
+                    radius = 16f * dp
+                    cardElevation = 0f
+                    isClickable = true
+                    isFocusable = true
+                    setCardBackgroundColor(palette.bgMid)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (colIndex > 0) marginStart = (8 * dp).toInt()
+                    }
+                }
+
+                val content = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding((8 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
+                }
+
+                val swatchSize = (38 * dp).toInt()
+                val swatchFrame = FrameLayout(ctx).apply {
+                    layoutParams = LinearLayout.LayoutParams(swatchSize, swatchSize)
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.TL_BR,
+                        intArrayOf(palette.swatchStart, palette.swatchEnd)
+                    ).apply {
+                        shape = GradientDrawable.OVAL
+                        setStroke((1.5f * dp).toInt(), Color.parseColor("#55FFFFFF"))
+                    }
+                }
+
+                val checkIcon = ImageView(ctx).apply {
+                    setImageResource(R.drawable.ic_check_circle)
+                    setColorFilter(Color.WHITE)
+                    val iconSize = (20 * dp).toInt()
+                    layoutParams = FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER)
+                    visibility = if (palette.id == selectedId) View.VISIBLE else View.GONE
+                }
+                swatchFrame.addView(checkIcon)
+
+                val label = TextView(ctx).apply {
+                    text = palette.displayName
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(palette.textPrimary)
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = (7 * dp).toInt()
+                    }
+                }
+
+                content.addView(swatchFrame)
+                content.addView(label)
+                card.addView(content)
+
+                val holder = ThemeTileHolder(card, checkIcon)
+                themeTileViews.add(palette to holder)
+
+                card.setOnClickListener {
+                    prefs.themeId = palette.id
+                    refreshThemeTileSelection(palette.id)
+                    host?.onThemePaletteChanged(palette)
+                }
+
+                rowLayout.addView(card)
+            }
+
+            binding.containerThemeRows.addView(rowLayout)
+        }
+        refreshThemeTileSelection(selectedId)
+    }
+
+    private fun refreshThemeTileSelection(selectedId: String) {
+        val dp = resources.displayMetrics.density
+        val outlineColor = MaterialColors.getColor(
+            binding.root,
+            com.google.android.material.R.attr.colorOutlineVariant,
+            Color.GRAY
+        )
+        for ((palette, holder) in themeTileViews) {
+            val selected = palette.id == selectedId
+            holder.checkIcon.visibility = if (selected) View.VISIBLE else View.GONE
+            holder.card.strokeWidth = if (selected) (2.5f * dp).toInt() else (1f * dp).toInt()
+            holder.card.strokeColor = if (selected) palette.swatchStart else outlineColor
         }
     }
 

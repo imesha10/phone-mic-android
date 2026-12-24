@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,14 +19,15 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.phonemic.handy.databinding.ActivityMainBinding
@@ -35,6 +38,8 @@ import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.service.ServiceUiState
 import com.phonemic.handy.ui.SettingsBottomSheet
+import com.phonemic.handy.ui.ThemePalette
+import com.phonemic.handy.ui.ThemePalettes
 import com.phonemic.handy.ui.WaveformMode
 import com.phonemic.handy.update.UpdateChecker
 import com.phonemic.handy.usb.UsbSetupBannerState
@@ -42,11 +47,13 @@ import com.phonemic.handy.usb.UsbSetupHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPrefs
+    private var currentPalette: ThemePalette = ThemePalettes.AURORA
 
     private var forceSetupScreen = false
     private var wasConnected = false
@@ -77,20 +84,21 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
         setContentView(binding.root)
 
         prefs = AppPrefs(this)
+        currentPalette = ThemePalettes.byId(prefs.themeId)
+
         applySystemBarInsets()
         setupStudioControls()
         setupOnboardingControls()
+        applyThemePalette(currentPalette)
         observeServiceAndAudio()
         startDictationTimerLoop()
 
-        // Existing connected session immediately unlocks Daily Studio mode.
         wasConnected = MicStreamService.uiState.value.isConnected
         if (wasConnected) {
             prefs.hasCompletedSetup = true
         }
         updateVisibleScreen(MicStreamService.uiState.value)
 
-        // Seamless daily auto-connect once setup has been completed.
         if (prefs.hasCompletedSetup && prefs.autoConnect && !userDisconnectedThisSession) {
             if (hasMicPermission() && !MicStreamService.uiState.value.isActive) {
                 sendServiceAction(MicStreamService.ACTION_CONNECT)
@@ -104,7 +112,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
     }
 
     private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(binding.contentInsetsHost) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             view.updatePadding(
                 left = bars.left,
@@ -116,13 +124,70 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
         }
     }
 
+    private fun applyThemePalette(palette: ThemePalette) {
+        currentPalette = palette
+
+        // Match status/navigation bar icon brightness to theme luminance.
+        val insetsController = WindowInsetsControllerCompat(window, window.decorView)
+        insetsController.isAppearanceLightStatusBars = palette.isLight
+        insetsController.isAppearanceLightNavigationBars = palette.isLight
+
+        // Update animated studio views.
+        binding.studioBackdrop.setThemePalette(palette)
+        binding.voiceWaveform.setThemePalette(palette)
+        binding.orbHalo.setThemePalette(palette)
+
+        // Studio typography & glass buttons.
+        binding.tvStudioState.setTextColor(palette.textPrimary)
+        binding.tvStudioSubtitle.setTextColor(palette.textSecondary)
+        binding.tvOrbHint.setTextColor(palette.textSecondary)
+        binding.tvStudioTimer.setTextColor(palette.orbActiveStart)
+
+        binding.btnStudioSettings.setCardBackgroundColor(palette.glassSurface)
+        binding.btnStudioSettings.strokeColor = palette.glassBorder
+        binding.ivStudioSettings.setColorFilter(palette.textPrimary)
+
+        binding.btnSetupSettings.setCardBackgroundColor(palette.glassSurface)
+        binding.btnSetupSettings.strokeColor = palette.glassBorder
+        binding.ivSetupSettings.setColorFilter(palette.textPrimary)
+
+        // Setup screen glass cards & hero orb.
+        binding.cardSetupHero.setCardBackgroundColor(palette.glassSurface)
+        binding.cardSetupHero.strokeColor = palette.glassBorder
+        binding.tvSetupTitle.setTextColor(palette.textPrimary)
+        binding.tvSetupSubtitle.setTextColor(palette.textSecondary)
+        binding.tvSetupDeviceName.setTextColor(palette.textSecondary)
+
+        binding.setupIconOrbFill.background = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(palette.orbReadyStart, palette.orbReadyEnd)
+        ).apply {
+            shape = GradientDrawable.OVAL
+        }
+
+        binding.cardSetupUsbBanner.setCardBackgroundColor(palette.glassSurface)
+        binding.cardSetupUsbBanner.strokeColor = palette.glassBorder
+        binding.ivSetupUsbIcon.setColorFilter(palette.waveReadyStart)
+        binding.tvSetupUsbTitle.setTextColor(palette.textPrimary)
+        binding.tvSetupUsbMessage.setTextColor(palette.textSecondary)
+
+        binding.btnSetupConnect.backgroundTintList = ColorStateList.valueOf(palette.orbReadyStart)
+        binding.btnSetupConnect.setTextColor(palette.orbIconColor)
+        binding.btnSetupConnect.iconTint = ColorStateList.valueOf(palette.orbIconColor)
+        binding.btnSetupSkip.setTextColor(palette.textSecondary)
+
+        // Refresh state-dependent colors (mute, whisper pill, hero orb, status pills).
+        renderStudio(MicStreamService.uiState.value)
+        renderSetup(MicStreamService.uiState.value, TransportManager.resolveFriendlyDeviceName(this))
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupStudioControls() {
         binding.btnStudioSettings.setOnClickListener {
             openSettingsSheet()
         }
 
-        binding.chipStudioStatus.setOnClickListener {
+        binding.cardStudioStatus.setOnClickListener {
             val state = MicStreamService.uiState.value
             if (!state.isActive) {
                 requestPermissionsAndConnect()
@@ -132,15 +197,26 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
         }
 
         binding.btnStudioMute.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             if (MicStreamService.uiState.value.isActive) {
-                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 sendServiceAction(MicStreamService.ACTION_TOGGLE_MUTE)
             } else {
                 requestPermissionsAndConnect()
             }
         }
 
-        // Primary Hero Dictate Orb: Tap-to-Toggle or Hold-to-Talk (configured in Settings).
+        // Main-screen Whisper Mode toggle button (live DSP boost, works connected or idle).
+        binding.btnWhisperToggle.setOnClickListener { view ->
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            if (MicStreamService.uiState.value.isActive) {
+                sendServiceAction(MicStreamService.ACTION_TOGGLE_WHISPER)
+            } else {
+                prefs.whisperMode = !prefs.whisperMode
+                renderStudio(MicStreamService.uiState.value)
+            }
+        }
+
+        // Bigger 114 dp Hero Dictate Orb: Tap-to-Toggle or Hold-to-Talk.
         binding.btnHeroDictate.setOnClickListener { view ->
             val state = MicStreamService.uiState.value
             if (!state.isActive) {
@@ -148,9 +224,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                 requestPermissionsAndConnect()
                 return@setOnClickListener
             }
-            if (!state.isConnected) {
-                return@setOnClickListener
-            }
+            if (!state.isConnected) return@setOnClickListener
             if (state.isMuted) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 sendServiceAction(MicStreamService.ACTION_TOGGLE_MUTE)
@@ -172,7 +246,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                 MotionEvent.ACTION_DOWN -> {
                     holdingDictate = true
                     view.isPressed = true
-                    view.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
+                    view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(85).start()
                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     sendServiceAction(MicStreamService.ACTION_TRIGGER_START)
                     true
@@ -181,7 +255,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                     if (holdingDictate) {
                         holdingDictate = false
                         view.isPressed = false
-                        view.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(150).start()
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         sendServiceAction(MicStreamService.ACTION_TRIGGER_STOP)
                     }
@@ -256,6 +330,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                     MicStreamService.audioMeter.collect { meter ->
                         binding.voiceWaveform.updateAudio(meter)
                         binding.orbHalo.setVoiceLevel(meter.level)
+                        binding.studioBackdrop.setVoiceLevel(meter.level)
                     }
                 }
             }
@@ -272,7 +347,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                             .coerceAtLeast(0L)
                         val mins = elapsedSec / 60L
                         val secs = elapsedSec % 60L
-                        binding.tvStudioTimer.text = String.format(java.util.Locale.US, "%d:%02d", mins, secs)
+                        binding.tvStudioTimer.text = String.format(Locale.US, "%d:%02d", mins, secs)
                         binding.tvStudioTimer.visibility = View.VISIBLE
                     } else {
                         binding.tvStudioTimer.visibility = View.GONE
@@ -289,8 +364,24 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
         binding.layoutSetup.visibility = if (showStudio) View.GONE else View.VISIBLE
     }
 
+    private fun effectiveWhisperMode(state: ServiceUiState): Boolean {
+        return if (state.isActive) state.whisperMode else prefs.whisperMode
+    }
+
     private fun renderStudio(state: ServiceUiState) {
-        // 1. Top Status Pill
+        val palette = currentPalette
+        val whisperOn = effectiveWhisperMode(state)
+
+        // 1. Top Status Pill (explicitly contrast-matched to the selected ThemePalette)
+        val usbFg = if (palette.isLight) Color.parseColor("#0B5D36") else Color.parseColor("#6EE7B7")
+        val usbBg = if (palette.isLight) Color.parseColor("#D7F4E3") else ColorUtils.setAlphaComponent(usbFg, 38)
+        val wifiFg = if (palette.isLight) Color.parseColor("#0C4A8A") else Color.parseColor("#7DD3FC")
+        val wifiBg = if (palette.isLight) Color.parseColor("#D8EAFF") else ColorUtils.setAlphaComponent(wifiFg, 38)
+        val searchFg = if (palette.isLight) Color.parseColor("#7A4F01") else Color.parseColor("#FCD34D")
+        val searchBg = if (palette.isLight) Color.parseColor("#FFF0CC") else ColorUtils.setAlphaComponent(searchFg, 38)
+        val mutedFg = if (palette.isLight) Color.parseColor("#B3261E") else Color.parseColor("#FCA5A5")
+        val mutedBg = if (palette.isLight) Color.parseColor("#FCE4E6") else ColorUtils.setAlphaComponent(mutedFg, 42)
+
         when (state.status) {
             ServiceConnectionStatus.CONNECTED_USB -> {
                 val label = if (state.hostName.isNotBlank()) {
@@ -298,7 +389,15 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                 } else {
                     getString(R.string.status_connected_usb_full)
                 }
-                styleStatusChip(binding.chipStudioStatus, label, R.drawable.ic_usb, R.color.status_usb_bg, R.color.status_usb_fg)
+                styleGlassStatusPill(
+                    binding.cardStudioStatus,
+                    binding.ivStudioStatusIcon,
+                    binding.tvStudioStatusPill,
+                    label,
+                    R.drawable.ic_usb,
+                    usbFg,
+                    usbBg
+                )
             }
             ServiceConnectionStatus.CONNECTED_WIFI -> {
                 val label = if (state.hostName.isNotBlank()) {
@@ -306,43 +405,67 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                 } else {
                     getString(R.string.status_connected_wifi_full)
                 }
-                styleStatusChip(binding.chipStudioStatus, label, R.drawable.ic_wifi, R.color.status_wifi_bg, R.color.status_wifi_fg)
+                styleGlassStatusPill(
+                    binding.cardStudioStatus,
+                    binding.ivStudioStatusIcon,
+                    binding.tvStudioStatusPill,
+                    label,
+                    R.drawable.ic_wifi,
+                    wifiFg,
+                    wifiBg
+                )
             }
             ServiceConnectionStatus.SEARCHING -> {
-                styleStatusChip(
-                    binding.chipStudioStatus,
+                styleGlassStatusPill(
+                    binding.cardStudioStatus,
+                    binding.ivStudioStatusIcon,
+                    binding.tvStudioStatusPill,
                     getString(R.string.status_searching),
                     R.drawable.ic_wifi,
-                    R.color.status_searching_bg,
-                    R.color.status_searching_fg
+                    searchFg,
+                    searchBg
                 )
             }
             ServiceConnectionStatus.DISCONNECTED -> {
-                styleStatusChip(
-                    binding.chipStudioStatus,
-                    getString(R.string.status_disconnected),
-                    R.drawable.ic_mic_off,
-                    R.color.status_idle_bg,
-                    R.color.status_idle_fg
-                )
+                binding.cardStudioStatus.setCardBackgroundColor(palette.glassSurface)
+                binding.cardStudioStatus.strokeColor = palette.glassBorder
+                binding.ivStudioStatusIcon.setImageResource(R.drawable.ic_mic_off)
+                binding.ivStudioStatusIcon.setColorFilter(palette.textSecondary)
+                binding.tvStudioStatusPill.text = getString(R.string.status_disconnected)
+                binding.tvStudioStatusPill.setTextColor(palette.textSecondary)
             }
         }
 
-        // 2. Top Mute Toggle Button
-        binding.btnStudioMute.isEnabled = state.isActive
+        // 2. Top Pixel-Centered Mute Toggle Button
+        binding.btnStudioMute.alpha = if (state.isActive) 1f else 0.55f
         if (state.isMuted) {
-            binding.btnStudioMute.setIconResource(R.drawable.ic_mic_off)
-            binding.btnStudioMute.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.muted_tint_bg))
-            binding.btnStudioMute.iconTint = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.muted_tint_fg))
+            binding.ivStudioMute.setImageResource(R.drawable.ic_mic_off)
+            binding.btnStudioMute.setCardBackgroundColor(mutedBg)
+            binding.btnStudioMute.strokeColor = ColorUtils.setAlphaComponent(mutedFg, 115)
+            binding.ivStudioMute.setColorFilter(mutedFg)
         } else {
-            binding.btnStudioMute.setIconResource(R.drawable.ic_mic)
-            val tonalBg = MaterialColors.getColor(binding.btnStudioMute, com.google.android.material.R.attr.colorSecondaryContainer)
-            val tonalFg = MaterialColors.getColor(binding.btnStudioMute, com.google.android.material.R.attr.colorOnSecondaryContainer)
-            binding.btnStudioMute.backgroundTintList = ColorStateList.valueOf(tonalBg)
-            binding.btnStudioMute.iconTint = ColorStateList.valueOf(tonalFg)
+            binding.ivStudioMute.setImageResource(R.drawable.ic_mic)
+            binding.btnStudioMute.setCardBackgroundColor(palette.glassSurface)
+            binding.btnStudioMute.strokeColor = palette.glassBorder
+            binding.ivStudioMute.setColorFilter(palette.textPrimary)
         }
 
-        // 3. Center Waveform & State Label
+        // 3. Main-Screen Whisper Mode Pill
+        if (whisperOn) {
+            binding.btnWhisperToggle.setCardBackgroundColor(palette.whisperBg)
+            binding.btnWhisperToggle.strokeColor = palette.whisperAccent
+            binding.ivWhisperIcon.setColorFilter(palette.whisperAccent)
+            binding.tvWhisperLabel.setText(R.string.whisper_mode_on)
+            binding.tvWhisperLabel.setTextColor(palette.whisperAccent)
+        } else {
+            binding.btnWhisperToggle.setCardBackgroundColor(palette.glassSurface)
+            binding.btnWhisperToggle.strokeColor = palette.glassBorder
+            binding.ivWhisperIcon.setColorFilter(palette.textSecondary)
+            binding.tvWhisperLabel.setText(R.string.whisper_mode_off)
+            binding.tvWhisperLabel.setTextColor(palette.textSecondary)
+        }
+
+        // 4. Center Waveform, Backdrop & State Header
         val waveformMode = when {
             !state.isActive -> WaveformMode.DISCONNECTED
             !state.isConnected -> WaveformMode.SEARCHING
@@ -350,10 +473,17 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
             state.isDictating -> WaveformMode.ACTIVE
             else -> WaveformMode.READY
         }
+        binding.voiceWaveform.setWhisperMode(whisperOn)
         binding.voiceWaveform.setMode(waveformMode)
+        binding.orbHalo.setWhisperMode(whisperOn)
         binding.orbHalo.setOrbState(
             connected = state.isConnected && !state.isMuted,
-            active = state.isConnected && !state.isMuted && state.isDictating
+            active = state.isConnected && !state.isMuted && state.isDictating,
+            searching = state.isActive && !state.isConnected
+        )
+        binding.studioBackdrop.setVisualState(
+            isDictating = waveformMode == WaveformMode.ACTIVE,
+            whisperMode = whisperOn
         )
 
         val transportText = when (state.status) {
@@ -361,25 +491,28 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
             ServiceConnectionStatus.CONNECTED_WIFI -> getString(R.string.status_connected_wifi)
             else -> ""
         }
+        val pcName = state.hostName.ifBlank { "Handy PC" }
 
         when (waveformMode) {
             WaveformMode.ACTIVE -> {
                 binding.viewRecordingDot.visibility = View.VISIBLE
-                binding.tvStudioState.setText(R.string.studio_state_listening)
-                binding.tvStudioSubtitle.text = getString(
-                    R.string.studio_sub_connected,
-                    state.hostName.ifBlank { "Handy PC" },
-                    transportText
+                binding.tvStudioState.setText(
+                    if (whisperOn) R.string.studio_state_whispering else R.string.studio_state_listening
                 )
+                binding.tvStudioSubtitle.text = if (whisperOn) {
+                    getString(R.string.studio_sub_connected_whisper, pcName)
+                } else {
+                    getString(R.string.studio_sub_connected, pcName, transportText)
+                }
             }
             WaveformMode.READY -> {
                 binding.viewRecordingDot.visibility = View.GONE
                 binding.tvStudioState.setText(R.string.studio_state_ready)
-                binding.tvStudioSubtitle.text = getString(
-                    R.string.studio_sub_connected,
-                    state.hostName.ifBlank { "Handy PC" },
-                    transportText
-                )
+                binding.tvStudioSubtitle.text = if (whisperOn) {
+                    getString(R.string.studio_sub_connected_whisper, pcName)
+                } else {
+                    getString(R.string.studio_sub_connected, pcName, transportText)
+                }
             }
             WaveformMode.MUTED -> {
                 binding.viewRecordingDot.visibility = View.GONE
@@ -398,50 +531,61 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
             }
         }
 
-        // 4. Bottom Hero Dictate Orb Appearance + Hint
-        renderHeroOrb(state)
+        // 5. Bigger 114 dp Gradient Hero Dictate Orb
+        renderHeroOrb(state, whisperOn)
     }
 
-    private fun renderHeroOrb(state: ServiceUiState) {
-        val primaryBg = MaterialColors.getColor(binding.btnHeroDictate, com.google.android.material.R.attr.colorPrimary)
-        val primaryFg = MaterialColors.getColor(binding.btnHeroDictate, com.google.android.material.R.attr.colorOnPrimary)
-        val tonalBg = MaterialColors.getColor(binding.btnHeroDictate, com.google.android.material.R.attr.colorSurfaceVariant)
-        val tonalFg = MaterialColors.getColor(binding.btnHeroDictate, com.google.android.material.R.attr.colorOnSurfaceVariant)
-        val activeBg = ContextCompat.getColor(this, R.color.dictate_active_bg)
-        val activeFg = ContextCompat.getColor(this, R.color.dictate_active_fg)
+    private fun renderHeroOrb(state: ServiceUiState, whisperOn: Boolean) {
+        val palette = currentPalette
+
+        fun applyOrbGradient(startColor: Int, endColor: Int, rimColor: Int) {
+            binding.heroOrbFill.background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(startColor, endColor)
+            ).apply {
+                shape = GradientDrawable.OVAL
+            }
+            binding.btnHeroDictate.strokeColor = rimColor
+        }
 
         when {
             !state.isActive -> {
                 binding.btnHeroDictate.isEnabled = true
-                binding.btnHeroDictate.setIconResource(R.drawable.ic_mic)
-                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(tonalBg)
-                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(tonalFg)
+                applyOrbGradient(palette.glassSurface, palette.glassSurface, palette.glassBorder)
+                binding.ivHeroIcon.setImageResource(R.drawable.ic_mic)
+                binding.ivHeroIcon.setColorFilter(palette.textPrimary)
                 binding.tvOrbHint.setText(R.string.orb_hint_connect)
             }
             !state.isConnected -> {
                 binding.btnHeroDictate.isEnabled = false
-                binding.btnHeroDictate.setIconResource(R.drawable.ic_wifi)
-                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(tonalBg)
-                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(tonalFg)
+                applyOrbGradient(palette.glassSurface, palette.glassSurface, palette.glassBorder)
+                binding.ivHeroIcon.setImageResource(R.drawable.ic_wifi)
+                binding.ivHeroIcon.setColorFilter(palette.textSecondary)
                 binding.tvOrbHint.setText(R.string.orb_hint_connecting)
             }
             state.isMuted -> {
                 binding.btnHeroDictate.isEnabled = true
-                binding.btnHeroDictate.setIconResource(R.drawable.ic_mic_off)
-                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.muted_tint_bg))
-                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.muted_tint_fg))
+                val fg = if (palette.isLight) Color.parseColor("#B3261E") else Color.parseColor("#FCA5A5")
+                val bg = if (palette.isLight) Color.parseColor("#FCE4E6") else ColorUtils.setAlphaComponent(fg, 44)
+                applyOrbGradient(bg, bg, ColorUtils.setAlphaComponent(fg, 120))
+                binding.ivHeroIcon.setImageResource(R.drawable.ic_mic_off)
+                binding.ivHeroIcon.setColorFilter(fg)
                 binding.tvOrbHint.setText(R.string.orb_hint_unmute)
             }
             state.isDictating -> {
                 binding.btnHeroDictate.isEnabled = true
+                applyOrbGradient(
+                    palette.orbActiveStart,
+                    palette.orbActiveEnd,
+                    ColorUtils.setAlphaComponent(palette.orbIconColor, 145)
+                )
                 val iconRes = if (prefs.dictationMode == DictationMode.TAP_TO_TOGGLE) {
                     R.drawable.ic_stop
                 } else {
                     R.drawable.ic_mic
                 }
-                binding.btnHeroDictate.setIconResource(iconRes)
-                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(activeBg)
-                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(activeFg)
+                binding.ivHeroIcon.setImageResource(iconRes)
+                binding.ivHeroIcon.setColorFilter(palette.orbIconColor)
                 binding.tvOrbHint.setText(
                     if (prefs.dictationMode == DictationMode.HOLD_TO_TALK) {
                         R.string.orb_hint_hold_active
@@ -452,9 +596,18 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
             }
             else -> {
                 binding.btnHeroDictate.isEnabled = true
-                binding.btnHeroDictate.setIconResource(R.drawable.ic_mic)
-                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(primaryBg)
-                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(primaryFg)
+                val startColor = if (whisperOn) {
+                    ColorUtils.blendARGB(palette.orbReadyStart, palette.whisperAccent, 0.45f)
+                } else {
+                    palette.orbReadyStart
+                }
+                applyOrbGradient(
+                    startColor,
+                    palette.orbReadyEnd,
+                    ColorUtils.setAlphaComponent(palette.orbIconColor, 115)
+                )
+                binding.ivHeroIcon.setImageResource(R.drawable.ic_mic)
+                binding.ivHeroIcon.setColorFilter(palette.orbIconColor)
                 binding.tvOrbHint.setText(
                     if (prefs.dictationMode == DictationMode.HOLD_TO_TALK) {
                         R.string.orb_hint_hold_ready
@@ -467,20 +620,57 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
     }
 
     private fun renderSetup(state: ServiceUiState, fallbackDeviceName: String) {
+        val palette = currentPalette
+        val usbFg = if (palette.isLight) Color.parseColor("#0B5D36") else Color.parseColor("#6EE7B7")
+        val usbBg = if (palette.isLight) Color.parseColor("#D7F4E3") else ColorUtils.setAlphaComponent(usbFg, 38)
+        val wifiFg = if (palette.isLight) Color.parseColor("#0C4A8A") else Color.parseColor("#7DD3FC")
+        val wifiBg = if (palette.isLight) Color.parseColor("#D8EAFF") else ColorUtils.setAlphaComponent(wifiFg, 38)
+        val searchFg = if (palette.isLight) Color.parseColor("#7A4F01") else Color.parseColor("#FCD34D")
+        val searchBg = if (palette.isLight) Color.parseColor("#FFF0CC") else ColorUtils.setAlphaComponent(searchFg, 38)
+
         val phoneName = state.deviceName.ifBlank { fallbackDeviceName }
         binding.tvSetupDeviceName.text = getString(R.string.device_label, phoneName)
         when (state.status) {
             ServiceConnectionStatus.CONNECTED_USB -> {
-                styleStatusChip(binding.chipSetupStatus, getString(R.string.status_connected_usb_full), R.drawable.ic_usb, R.color.status_usb_bg, R.color.status_usb_fg)
+                styleGlassStatusPill(
+                    binding.cardSetupStatus,
+                    binding.ivSetupStatusIcon,
+                    binding.tvSetupStatusText,
+                    getString(R.string.status_connected_usb_full),
+                    R.drawable.ic_usb,
+                    usbFg,
+                    usbBg
+                )
             }
             ServiceConnectionStatus.CONNECTED_WIFI -> {
-                styleStatusChip(binding.chipSetupStatus, getString(R.string.status_connected_wifi_full), R.drawable.ic_wifi, R.color.status_wifi_bg, R.color.status_wifi_fg)
+                styleGlassStatusPill(
+                    binding.cardSetupStatus,
+                    binding.ivSetupStatusIcon,
+                    binding.tvSetupStatusText,
+                    getString(R.string.status_connected_wifi_full),
+                    R.drawable.ic_wifi,
+                    wifiFg,
+                    wifiBg
+                )
             }
             ServiceConnectionStatus.SEARCHING -> {
-                styleStatusChip(binding.chipSetupStatus, getString(R.string.status_searching), R.drawable.ic_wifi, R.color.status_searching_bg, R.color.status_searching_fg)
+                styleGlassStatusPill(
+                    binding.cardSetupStatus,
+                    binding.ivSetupStatusIcon,
+                    binding.tvSetupStatusText,
+                    getString(R.string.status_searching),
+                    R.drawable.ic_wifi,
+                    searchFg,
+                    searchBg
+                )
             }
             ServiceConnectionStatus.DISCONNECTED -> {
-                styleStatusChip(binding.chipSetupStatus, getString(R.string.status_disconnected), R.drawable.ic_mic_off, R.color.status_idle_bg, R.color.status_idle_fg)
+                binding.cardSetupStatus.setCardBackgroundColor(palette.glassSurface)
+                binding.cardSetupStatus.strokeColor = palette.glassBorder
+                binding.ivSetupStatusIcon.setImageResource(R.drawable.ic_mic_off)
+                binding.ivSetupStatusIcon.setColorFilter(palette.textSecondary)
+                binding.tvSetupStatusText.text = getString(R.string.status_disconnected)
+                binding.tvSetupStatusText.setTextColor(palette.textSecondary)
             }
         }
         binding.btnSetupConnect.text = if (state.isActive) {
@@ -490,18 +680,22 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
         }
     }
 
-    private fun styleStatusChip(
-        chip: com.google.android.material.chip.Chip,
+    private fun styleGlassStatusPill(
+        card: com.google.android.material.card.MaterialCardView,
+        icon: android.widget.ImageView,
+        label: android.widget.TextView,
         text: String,
         iconRes: Int,
-        bgColorRes: Int,
-        fgColorRes: Int
+        fgColor: Int,
+        bgColor: Int
     ) {
-        chip.text = text
-        chip.setChipIconResource(iconRes)
-        chip.setChipBackgroundColorResource(bgColorRes)
-        chip.setChipIconTintResource(fgColorRes)
-        chip.setTextColor(ContextCompat.getColor(this, fgColorRes))
+        val border = ColorUtils.setAlphaComponent(fgColor, 95)
+        card.setCardBackgroundColor(bgColor)
+        card.strokeColor = border
+        icon.setImageResource(iconRes)
+        icon.setColorFilter(fgColor)
+        label.text = text
+        label.setTextColor(fgColor)
     }
 
     private fun animateOrbBounce() {
@@ -513,7 +707,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                 binding.btnHeroDictate.animate()
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(140)
+                    .setDuration(150)
                     .start()
             }
             .start()
@@ -554,8 +748,13 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
 
     // --- SettingsBottomSheet.Host ---
 
+    override fun onThemePaletteChanged(palette: ThemePalette) {
+        applyThemePalette(palette)
+    }
+
     override fun onDictationModeChanged(mode: DictationMode) {
-        renderHeroOrb(MicStreamService.uiState.value)
+        val state = MicStreamService.uiState.value
+        renderHeroOrb(state, effectiveWhisperMode(state))
     }
 
     override fun onConnectToggleRequested() {

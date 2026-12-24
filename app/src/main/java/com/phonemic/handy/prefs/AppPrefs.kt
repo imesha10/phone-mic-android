@@ -2,6 +2,7 @@ package com.phonemic.handy.prefs
 
 import android.content.Context
 import android.media.MediaRecorder
+import com.phonemic.handy.ui.ThemePalettes
 
 enum class AudioSourceOption(val key: String, val androidSource: Int) {
     VOICE_RECOGNITION("voice_recognition", MediaRecorder.AudioSource.VOICE_RECOGNITION),
@@ -61,6 +62,14 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_CONNECT, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CONNECT, value).apply()
 
+    var themeId: String
+        get() = prefs.getString(KEY_THEME_ID, ThemePalettes.AURORA.id) ?: ThemePalettes.AURORA.id
+        set(value) = prefs.edit().putString(KEY_THEME_ID, value).apply()
+
+    var whisperMode: Boolean
+        get() = prefs.getBoolean(KEY_WHISPER_MODE, false)
+        set(value) = prefs.edit().putBoolean(KEY_WHISPER_MODE, value).apply()
+
     companion object {
         private const val PREFS_NAME = "phone_mic_prefs"
         private const val KEY_AUDIO_SOURCE = "audio_source"
@@ -71,5 +80,7 @@ class AppPrefs(context: Context) {
         private const val KEY_DISMISSED_ADB_TIMEOUT_TIP = "dismissed_adb_timeout_tip"
         private const val KEY_HAS_COMPLETED_SETUP = "has_completed_setup"
         private const val KEY_AUTO_CONNECT = "auto_connect"
+        private const val KEY_THEME_ID = "theme_id"
+        private const val KEY_WHISPER_MODE = "whisper_mode"
     }
 }

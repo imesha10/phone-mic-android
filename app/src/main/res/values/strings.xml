@@ -13,15 +13,20 @@
     <string name="status_pill_connected">%1$s · %2$s</string>
 
     <string name="studio_state_listening">Listening</string>
+    <string name="studio_state_whispering">Whispering</string>
     <string name="studio_state_ready">Ready</string>
     <string name="studio_state_muted">Mic Muted</string>
     <string name="studio_state_searching">Searching for Handy…</string>
     <string name="studio_state_disconnected">Disconnected</string>
 
     <string name="studio_sub_connected">%1$s · 48 kHz %2$s</string>
+    <string name="studio_sub_connected_whisper">%1$s · Whisper Boost (+19 dB)</string>
     <string name="studio_sub_muted">Tap the mic button to unmute</string>
     <string name="studio_sub_searching">Looking for Handy on USB or Wi-Fi</string>
     <string name="studio_sub_disconnected">Tap the button below to connect</string>
+
+    <string name="whisper_mode_off">Whisper Mode</string>
+    <string name="whisper_mode_on">Whisper Mode · On</string>
 
     <string name="orb_hint_tap_ready">Tap to dictate</string>
     <string name="orb_hint_tap_active">Tap to finish</string>
@@ -45,6 +50,7 @@
     <string name="action_resume">Resume</string>
 
     <string name="settings_title">Settings</string>
+    <string name="settings_section_theme">Color Theme</string>
     <string name="settings_section_dictation">Dictation Button Mode</string>
     <string name="mode_tap_toggle">Tap to Toggle</string>
     <string name="mode_hold_talk">Hold to Talk</string>
@@ -96,4 +102,5 @@
     <string name="cd_settings">Settings</string>
     <string name="cd_mute">Toggle microphone mute</string>
     <string name="cd_dictate">Dictate</string>
+    <string name="cd_whisper">Toggle Whisper Mode</string>
 </resources>

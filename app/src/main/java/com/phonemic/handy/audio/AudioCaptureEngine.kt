@@ -9,7 +9,9 @@ import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.protocol.Protocol
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
  * Snapshot of live voice energy for driving the 60 fps waveform visualization.
@@ -34,16 +36,93 @@ data class AudioMeterFrame(
 }
 
 /**
+ * Real-time Whisper Mode DSP processor for 48 kHz mono PCM:
+ * 1. 1-pole high-pass filter (~140 Hz) to suppress low-end breath rumble & desk noise.
+ * 2. Smooth adaptive auto-gain (up to +19 dB / ~9x) targeting comfortable speech RMS
+ *    so quiet whispers easily clear Handy's Silero VAD and transcribe accurately.
+ * 3. Ultra-low silence floor gate so pure room silence doesn't hiss.
+ * 4. Soft-knee `tanh` saturation limiter so sudden loud sounds never harshly clip.
+ */
+class WhisperDspProcessor {
+    private var prevIn = 0.0
+    private var prevHp = 0.0
+    private var smoothedGain = 1.0
+
+    fun reset() {
+        prevIn = 0.0
+        prevHp = 0.0
+        smoothedGain = 1.0
+    }
+
+    fun processInPlace(pcmLe: ByteArray, length: Int) {
+        if (length < 2) return
+        val sampleCount = length / 2
+        val filtered = DoubleArray(sampleCount)
+
+        // 1. High-pass filter (~140 Hz @ 48 kHz -> RC alpha ~= 0.982)
+        var sumSq = 0.0
+        for (i in 0 until sampleCount) {
+            val idx = i * 2
+            val lo = pcmLe[idx].toInt() and 0xFF
+            val hi = pcmLe[idx + 1].toInt()
+            val x = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
+            val hp = HP_ALPHA * (prevHp + x - prevIn)
+            prevIn = x
+            prevHp = hp
+            filtered[i] = hp
+            sumSq += hp * hp
+        }
+
+        val frameRms = sqrt(sumSq / sampleCount)
+
+        // 2. Adaptive gain targeting speech-friendly RMS (~0.18) with noise-floor guard.
+        val desiredGain = when {
+            frameRms < NOISE_FLOOR_RMS -> 1.0 // Quiet room noise: do not amplify hiss
+            frameRms < WHISPER_RAMP_RMS -> {
+                val t = (frameRms - NOISE_FLOOR_RMS) / (WHISPER_RAMP_RMS - NOISE_FLOOR_RMS)
+                1.0 + t * (MAX_WHISPER_GAIN - 1.0)
+            }
+            else -> (TARGET_SPEECH_RMS / frameRms).coerceIn(1.0, MAX_WHISPER_GAIN)
+        }
+
+        // Fast attack when level suddenly jumps (prevent blasts), smooth gentle boost release.
+        val alpha = if (desiredGain < smoothedGain) 0.55 else 0.22
+        smoothedGain += (desiredGain - smoothedGain) * alpha
+
+        // 3. Apply smoothed gain + soft-knee tanh limiter and write back as i16le.
+        for (i in 0 until sampleCount) {
+            val boosted = filtered[i] * smoothedGain
+            // Linear below ~0.5, smoothly compresses approaching +/- 1.0 without harsh clipping.
+            val limited = tanh(boosted * 1.15) * 0.94
+            val scaled = (limited * 32767.0).roundToInt().coerceIn(-32768, 32767)
+            val idx = i * 2
+            pcmLe[idx] = (scaled and 0xFF).toByte()
+            pcmLe[idx + 1] = ((scaled ushr 8) and 0xFF).toByte()
+        }
+    }
+
+    companion object {
+        private const val HP_ALPHA = 0.982
+        private const val NOISE_FLOOR_RMS = 0.0012 // ~ -58 dBFS
+        private const val WHISPER_RAMP_RMS = 0.0045 // ~ -47 dBFS
+        private const val TARGET_SPEECH_RMS = 0.19
+        private const val MAX_WHISPER_GAIN = 9.0 // ~ +19 dB clean boost
+    }
+}
+
+/**
  * Captures 48 kHz mono 16-bit little-endian PCM in exact 20 ms frames (1,920 bytes).
  *
- * Stopping completely releases `AudioRecord`, turning off Android's green microphone
- * privacy indicator and conserving battery whenever muted or disconnected.
+ * Supports hot-toggling Whisper Mode DSP with zero stream interruption, and
+ * completely releases `AudioRecord` when stopped/muted so Android's green mic dot turns off.
  */
 class AudioCaptureEngine(
     private val onAudioFrame: (bytes: ByteArray, length: Int, meter: AudioMeterFrame) -> Unit,
     private val onError: (String) -> Unit
 ) {
     private val running = AtomicBoolean(false)
+    @Volatile
+    private var whisperModeEnabled = false
     @Volatile
     private var audioRecord: AudioRecord? = null
     @Volatile
@@ -52,6 +131,10 @@ class AudioCaptureEngine(
 
     val isCapturing: Boolean
         get() = running.get()
+
+    fun setWhisperMode(enabled: Boolean) {
+        whisperModeEnabled = enabled
+    }
 
     @SuppressLint("MissingPermission")
     @Synchronized
@@ -75,8 +158,15 @@ class AudioCaptureEngine(
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .build()
 
+        // In Whisper Mode, prefer VOICE_RECOGNITION over aggressive VOICE_COMMUNICATION noise gates.
+        val effectiveSource = if (whisperModeEnabled && source == AudioSourceOption.VOICE_COMMUNICATION) {
+            AudioSourceOption.VOICE_RECOGNITION
+        } else {
+            source
+        }
+
         val recorder = try {
-            createRecorderWithFallback(source, format, bufferBytes)
+            createRecorderWithFallback(effectiveSource, format, bufferBytes)
         } catch (e: SecurityException) {
             onError("Microphone permission denied")
             return
@@ -105,6 +195,9 @@ class AudioCaptureEngine(
         val thread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val frameBuf = ByteArray(Protocol.BYTES_PER_FRAME)
+            val whisperDsp = WhisperDspProcessor()
+            var lastWhisperState = whisperModeEnabled
+
             while (running.get()) {
                 var offset = 0
                 var failed = false
@@ -131,6 +224,14 @@ class AudioCaptureEngine(
                     break
                 }
                 if (offset == Protocol.BYTES_PER_FRAME) {
+                    val whisperNow = whisperModeEnabled
+                    if (whisperNow != lastWhisperState) {
+                        whisperDsp.reset()
+                        lastWhisperState = whisperNow
+                    }
+                    if (whisperNow) {
+                        whisperDsp.processInPlace(frameBuf, offset)
+                    }
                     val meter = analyzeVoiceFrame(frameBuf, offset, ++frameSeq)
                     onAudioFrame(frameBuf, offset, meter)
                 }
@@ -222,11 +323,6 @@ class AudioCaptureEngine(
             return (rms * 4.5).toFloat().coerceIn(0f, 1f)
         }
 
-        /**
-         * Extracts normalized overall RMS plus 16 organic voice-band energy values
-         * (combining sub-window energy + high-frequency derivative energy so vowels
-         * and crisp consonants animate the waveform distinctly).
-         */
         fun analyzeVoiceFrame(pcmLe: ByteArray, length: Int, seq: Long): AudioMeterFrame {
             if (length < 2) return AudioMeterFrame.SILENT
             val sampleCount = length / 2
@@ -255,7 +351,6 @@ class AudioCaptureEngine(
                 totalSumSq += sliceSumSq
                 val sliceRms = sqrt(sliceSumSq / sliceLen)
                 val hfTexture = (diffSum / sliceLen) * 1.8
-                // Blend low/mid loudness with subtle high-frequency consonant texture.
                 val blended = if (b % 3 == 0) sliceRms * 5.2 else sliceRms * 4.2 + hfTexture * 2.4
                 bands[b] = blended.toFloat().coerceIn(0f, 1f)
             }

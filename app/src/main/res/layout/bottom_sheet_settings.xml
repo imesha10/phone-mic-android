@@ -22,11 +22,27 @@
             android:textAppearance="?attr/textAppearanceHeadlineSmall"
             android:textStyle="bold" />
 
-        <!-- 1. Dictation Button Mode (Single Clean Choice for Main Screen) -->
+        <!-- 1. Color Theme Selector (6 Curated Palettes) -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
+            android:text="@string/settings_section_theme"
+            android:textAppearance="?attr/textAppearanceTitleSmall"
+            android:textColor="?attr/colorPrimary" />
+
+        <LinearLayout
+            android:id="@+id/containerThemeRows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical" />
+
+        <!-- 2. Dictation Button Mode (Single Clean Choice for Main Screen) -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
             android:text="@string/settings_section_dictation"
             android:textAppearance="?attr/textAppearanceTitleSmall"
             android:textColor="?attr/colorPrimary" />
@@ -65,7 +81,7 @@
             android:textAppearance="?attr/textAppearanceBodySmall"
             android:textColor="?attr/colorOnSurfaceVariant" />
 
-        <!-- 2. Connection Control Card -->
+        <!-- 3. Connection Control Card -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -137,7 +153,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- 3. Smart USB Setup Card -->
+        <!-- 4. Smart USB Setup Card -->
         <com.google.android.material.card.MaterialCardView
             style="@style/Widget.Material3.CardView.Filled"
             android:layout_width="match_parent"
@@ -197,7 +213,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- 4. Audio & Network -->
+        <!-- 5. Audio & Network -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -250,7 +266,7 @@
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
-        <!-- 5. App Actions & Version -->
+        <!-- 6. App Actions & Version -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnSheetCheckUpdates"
             style="@style/Widget.Material3.Button.TonalButton"

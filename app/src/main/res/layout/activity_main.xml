@@ -3,397 +3,541 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="?android:attr/colorBackground">
+    android:layout_height="match_parent">
 
-    <!-- ================================================================ -->
-    <!-- 1. DAILY-DRIVER VOICE STUDIO (Default once set up once)          -->
-    <!-- ================================================================ -->
-    <androidx.constraintlayout.widget.ConstraintLayout
-        android:id="@+id/layoutStudio"
+    <!-- Full-screen living atmospheric studio backdrop (edge-to-edge behind system bars) -->
+    <com.phonemic.handy.ui.StudioBackdropView
+        android:id="@+id/studioBackdrop"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone">
+        android:layout_height="match_parent" />
 
-        <!-- Minimal Top Bar: Connection Pill (Left) + Mute & Settings Gear (Right) -->
-        <LinearLayout
-            android:id="@+id/studioTopBar"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="20dp"
-            android:paddingTop="14dp"
-            android:paddingBottom="8dp"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toTopOf="parent">
+    <!-- Inset-aware content host -->
+    <FrameLayout
+        android:id="@+id/contentInsetsHost"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
 
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipStudioStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:checkable="false"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="@string/status_disconnected"
-                app:chipBackgroundColor="@color/status_idle_bg"
-                app:chipCornerRadius="999dp"
-                app:chipIcon="@drawable/ic_mic_off"
-                app:chipIconSize="18dp"
-                app:chipIconVisible="true"
-                app:chipStrokeWidth="0dp" />
+        <!-- ================================================================ -->
+        <!-- 1. DAILY-DRIVER VOICE STUDIO (Default once set up once)          -->
+        <!-- ================================================================ -->
+        <androidx.constraintlayout.widget.ConstraintLayout
+            android:id="@+id/layoutStudio"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
 
-            <View
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnStudioMute"
-                style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:contentDescription="@string/cd_mute"
-                app:icon="@drawable/ic_mic"
-                app:iconSize="22dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnStudioSettings"
-                style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="8dp"
-                android:contentDescription="@string/cd_settings"
-                app:icon="@drawable/ic_settings"
-                app:iconSize="22dp" />
-        </LinearLayout>
-
-        <!-- Center Stage: Status Header + Live 60 fps Voice Waveform -->
-        <LinearLayout
-            android:id="@+id/studioCenterStage"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:gravity="center_horizontal"
-            android:orientation="vertical"
-            app:layout_constraintBottom_toTopOf="@id/studioBottomStage"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/studioTopBar"
-            app:layout_constraintVertical_bias="0.46">
-
-            <!-- State Pill / Live Recording Indicator + Elapsed Timer -->
+            <!-- Minimal Frosted Glass Top Bar -->
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:id="@+id/studioTopBar"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingHorizontal="20dp"
+                android:paddingTop="14dp"
+                android:paddingBottom="8dp"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="parent">
 
-                <View
-                    android:id="@+id/viewRecordingDot"
-                    android:layout_width="10dp"
-                    android:layout_height="10dp"
-                    android:layout_marginEnd="10dp"
-                    android:background="@drawable/bg_recording_dot"
-                    android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/tvStudioState"
+                <!-- Status Pill (MaterialCardView for glass styling + pixel-centered icon) -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardStudioStatus"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="-0.02"
-                    android:text="@string/studio_state_ready"
-                    android:textAppearance="?attr/textAppearanceHeadlineMedium"
-                    android:textStyle="bold" />
+                    android:layout_height="40dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    app:cardCornerRadius="20dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="1dp">
 
-                <TextView
-                    android:id="@+id/tvStudioTimer"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:fontFeatureSettings="tnum"
-                    android:textAppearance="?attr/textAppearanceTitleMedium"
-                    android:textColor="@color/dictate_active_bg"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/tvStudioSubtitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:paddingHorizontal="24dp"
-                android:text="@string/studio_sub_searching"
-                android:textAlignment="center"
-                android:textAppearance="?attr/textAppearanceBodyMedium"
-                android:textColor="?attr/colorOnSurfaceVariant" />
-
-            <com.phonemic.handy.ui.VoiceWaveformView
-                android:id="@+id/voiceWaveform"
-                android:layout_width="match_parent"
-                android:layout_height="228dp"
-                android:layout_marginTop="20dp" />
-        </LinearLayout>
-
-        <!-- Bottom Thumb Zone: Pulsing Halo + Big Tactile Dictate Orb + Mode Hint -->
-        <LinearLayout
-            android:id="@+id/studioBottomStage"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:gravity="center_horizontal"
-            android:orientation="vertical"
-            android:paddingBottom="28dp"
-            app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent">
-
-            <FrameLayout
-                android:layout_width="184dp"
-                android:layout_height="184dp"
-                android:clipChildren="false"
-                android:clipToPadding="false">
-
-                <com.phonemic.handy.ui.OrbHaloView
-                    android:id="@+id/orbHalo"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnHeroDictate"
-                    android:layout_width="92dp"
-                    android:layout_height="92dp"
-                    android:layout_gravity="center"
-                    android:contentDescription="@string/cd_dictate"
-                    android:elevation="6dp"
-                    android:insetLeft="0dp"
-                    android:insetTop="0dp"
-                    android:insetRight="0dp"
-                    android:insetBottom="0dp"
-                    app:cornerRadius="46dp"
-                    app:icon="@drawable/ic_mic"
-                    app:iconGravity="textStart"
-                    app:iconPadding="0dp"
-                    app:iconSize="38dp" />
-            </FrameLayout>
-
-            <TextView
-                android:id="@+id/tvOrbHint"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="-16dp"
-                android:text="@string/orb_hint_tap_ready"
-                android:textAppearance="?attr/textAppearanceLabelLarge"
-                android:textColor="?attr/colorOnSurfaceVariant" />
-        </LinearLayout>
-    </androidx.constraintlayout.widget.ConstraintLayout>
-
-    <!-- ================================================================ -->
-    <!-- 2. FIRST-TIME SETUP & AUTOCONNECT SCREEN                         -->
-    <!-- ================================================================ -->
-    <androidx.core.widget.NestedScrollView
-        android:id="@+id/layoutSetup"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:fillViewport="true">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="20dp"
-            android:paddingTop="14dp"
-            android:paddingBottom="32dp">
-
-            <!-- Top Right Settings Access during Setup -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="end|center_vertical"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnSetupSettings"
-                    style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:contentDescription="@string/cd_settings"
-                    app:icon="@drawable/ic_settings"
-                    app:iconSize="22dp" />
-            </LinearLayout>
-
-            <!-- Hero Intro Card -->
-            <com.google.android.material.card.MaterialCardView
-                style="@style/Widget.Material3.CardView.Elevated"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                app:cardCornerRadius="24dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_horizontal"
-                    android:orientation="vertical"
-                    android:padding="24dp">
-
-                    <com.google.android.material.card.MaterialCardView
-                        android:layout_width="68dp"
-                        android:layout_height="68dp"
-                        app:cardBackgroundColor="?attr/colorPrimaryContainer"
-                        app:cardCornerRadius="34dp"
-                        app:cardElevation="0dp">
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="14dp">
 
                         <ImageView
-                            android:layout_width="34dp"
-                            android:layout_height="34dp"
-                            android:layout_gravity="center"
-                            android:contentDescription="@string/app_name"
-                            android:src="@drawable/ic_mic"
-                            app:tint="?attr/colorOnPrimaryContainer" />
-                    </com.google.android.material.card.MaterialCardView>
+                            android:id="@+id/ivStudioStatusIcon"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_mic_off" />
+
+                        <TextView
+                            android:id="@+id/tvStudioStatusPill"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="@string/status_disconnected"
+                            android:textAppearance="?attr/textAppearanceLabelLarge"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+
+                <!-- Pixel-Centered Circular Mute Button -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/btnStudioMute"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:clickable="true"
+                    android:contentDescription="@string/cd_mute"
+                    android:focusable="true"
+                    app:cardCornerRadius="23dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="1dp">
+
+                    <ImageView
+                        android:id="@+id/ivStudioMute"
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_mic" />
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Pixel-Centered Circular Settings Gear Button -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/btnStudioSettings"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:layout_marginStart="10dp"
+                    android:clickable="true"
+                    android:contentDescription="@string/cd_settings"
+                    android:focusable="true"
+                    app:cardCornerRadius="23dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="1dp">
+
+                    <ImageView
+                        android:id="@+id/ivStudioSettings"
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_settings" />
+                </com.google.android.material.card.MaterialCardView>
+            </LinearLayout>
+
+            <!-- Center Stage: State Title + Live 60 fps Liquid-Light Waveform -->
+            <LinearLayout
+                android:id="@+id/studioCenterStage"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                app:layout_constraintBottom_toTopOf="@id/studioBottomStage"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@id/studioTopBar"
+                app:layout_constraintVertical_bias="0.45">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/viewRecordingDot"
+                        android:layout_width="10dp"
+                        android:layout_height="10dp"
+                        android:layout_marginEnd="10dp"
+                        android:background="@drawable/bg_recording_dot"
+                        android:visibility="gone" />
 
                     <TextView
+                        android:id="@+id/tvStudioState"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:text="@string/setup_title"
-                        android:textAlignment="center"
-                        android:textAppearance="?attr/textAppearanceHeadlineSmall"
+                        android:letterSpacing="-0.02"
+                        android:text="@string/studio_state_ready"
+                        android:textAppearance="?attr/textAppearanceHeadlineMedium"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/setup_subtitle"
-                        android:textAlignment="center"
-                        android:textAppearance="?attr/textAppearanceBodyMedium"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipSetupStatus"
+                        android:id="@+id/tvStudioTimer"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:checkable="false"
-                        android:clickable="false"
-                        android:text="@string/status_disconnected"
-                        app:chipBackgroundColor="@color/status_idle_bg"
-                        app:chipCornerRadius="999dp"
-                        app:chipIcon="@drawable/ic_mic_off"
-                        app:chipIconVisible="true"
-                        app:chipStrokeWidth="0dp" />
-
-                    <TextView
-                        android:id="@+id/tvSetupDeviceName"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
+                        android:layout_marginStart="12dp"
+                        android:fontFeatureSettings="tnum"
+                        android:textAppearance="?attr/textAppearanceTitleMedium"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
                 </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
 
-            <!-- Smart Progressive USB Setup Banner -->
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/cardSetupUsbBanner"
-                style="@style/Widget.Material3.CardView.Filled"
+                <TextView
+                    android:id="@+id/tvStudioSubtitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:paddingHorizontal="24dp"
+                    android:text="@string/studio_sub_searching"
+                    android:textAlignment="center"
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                <com.phonemic.handy.ui.VoiceWaveformView
+                    android:id="@+id/voiceWaveform"
+                    android:layout_width="match_parent"
+                    android:layout_height="244dp"
+                    android:layout_marginTop="14dp" />
+            </LinearLayout>
+
+            <!-- Bottom Thumb Zone: Whisper Mode Pill + Bigger 114 dp Hero Dictate Orb -->
+            <LinearLayout
+                android:id="@+id/studioBottomStage"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingBottom="24dp"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent">
+
+                <!-- Main-Screen Whisper Mode Toggle Pill -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/btnWhisperToggle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginBottom="-8dp"
+                    android:clickable="true"
+                    android:contentDescription="@string/cd_whisper"
+                    android:focusable="true"
+                    app:cardCornerRadius="20dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="1.2dp">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="18dp">
+
+                        <ImageView
+                            android:id="@+id/ivWhisperIcon"
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_whisper" />
+
+                        <TextView
+                            android:id="@+id/tvWhisperLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:text="@string/whisper_mode_off"
+                            android:textAppearance="?attr/textAppearanceLabelLarge"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Bigger 114 dp Hero Dictate Orb with Pulsing Halo & Dead-Center Icon -->
+                <FrameLayout
+                    android:layout_width="224dp"
+                    android:layout_height="224dp"
+                    android:clipChildren="false"
+                    android:clipToPadding="false">
+
+                    <com.phonemic.handy.ui.OrbHaloView
+                        android:id="@+id/orbHalo"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent" />
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/btnHeroDictate"
+                        android:layout_width="114dp"
+                        android:layout_height="114dp"
+                        android:layout_gravity="center"
+                        android:clickable="true"
+                        android:contentDescription="@string/cd_dictate"
+                        android:focusable="true"
+                        app:cardBackgroundColor="@android:color/transparent"
+                        app:cardCornerRadius="57dp"
+                        app:cardElevation="10dp"
+                        app:strokeWidth="1.5dp">
+
+                        <FrameLayout
+                            android:id="@+id/heroOrbFill"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent">
+
+                            <ImageView
+                                android:id="@+id/ivHeroIcon"
+                                android:layout_width="46dp"
+                                android:layout_height="46dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@null"
+                                android:src="@drawable/ic_mic" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/tvOrbHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="-20dp"
+                    android:text="@string/orb_hint_tap_ready"
+                    android:textAppearance="?attr/textAppearanceLabelLarge" />
+            </LinearLayout>
+        </androidx.constraintlayout.widget.ConstraintLayout>
+
+        <!-- ================================================================ -->
+        <!-- 2. FIRST-TIME SETUP & AUTOCONNECT SCREEN                         -->
+        <!-- ================================================================ -->
+        <androidx.core.widget.NestedScrollView
+            android:id="@+id/layoutSetup"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true">
+
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:visibility="gone"
-                app:cardBackgroundColor="?attr/colorSecondaryContainer"
-                app:cardCornerRadius="20dp">
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingTop="14dp"
+                android:paddingBottom="32dp">
 
+                <!-- Top Right Pixel-Centered Settings Access during Setup -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="18dp">
+                    android:gravity="end|center_vertical"
+                    android:orientation="horizontal">
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/btnSetupSettings"
+                        android:layout_width="46dp"
+                        android:layout_height="46dp"
+                        android:clickable="true"
+                        android:contentDescription="@string/cd_settings"
+                        android:focusable="true"
+                        app:cardCornerRadius="23dp"
+                        app:cardElevation="0dp"
+                        app:strokeWidth="1dp">
 
                         <ImageView
-                            android:layout_width="20dp"
-                            android:layout_height="20dp"
-                            android:contentDescription="@string/usb_banner_title"
-                            android:src="@drawable/ic_usb"
-                            app:tint="?attr/colorOnSecondaryContainer" />
+                            android:id="@+id/ivSetupSettings"
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:layout_gravity="center"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_settings" />
+                    </com.google.android.material.card.MaterialCardView>
+                </LinearLayout>
 
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:layout_weight="1"
-                            android:text="@string/usb_banner_title"
-                            android:textAppearance="?attr/textAppearanceTitleSmall"
-                            android:textColor="?attr/colorOnSecondaryContainer" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/tvSetupUsbMessage"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:textAppearance="?attr/textAppearanceBodyMedium"
-                        android:textColor="?attr/colorOnSecondaryContainer" />
+                <!-- Frosted Hero Intro Card -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardSetupHero"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    app:cardCornerRadius="28dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="1dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:gravity="end"
-                        android:orientation="horizontal">
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical"
+                        android:padding="26dp">
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnSetupUsbDismiss"
-                            style="@style/Widget.Material3.Button.TextButton"
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/cardSetupIconOrb"
+                            android:layout_width="76dp"
+                            android:layout_height="76dp"
+                            app:cardBackgroundColor="@android:color/transparent"
+                            app:cardCornerRadius="38dp"
+                            app:cardElevation="6dp">
+
+                            <FrameLayout
+                                android:id="@+id/setupIconOrbFill"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <ImageView
+                                    android:layout_width="36dp"
+                                    android:layout_height="36dp"
+                                    android:layout_gravity="center"
+                                    android:contentDescription="@string/app_name"
+                                    android:src="@drawable/ic_mic"
+                                    app:tint="#FFFFFF" />
+                            </FrameLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <TextView
+                            android:id="@+id/tvSetupTitle"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="@string/action_dismiss"
-                            android:visibility="gone" />
+                            android:layout_marginTop="18dp"
+                            android:text="@string/setup_title"
+                            android:textAlignment="center"
+                            android:textAppearance="?attr/textAppearanceHeadlineSmall"
+                            android:textStyle="bold" />
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnSetupUsbAction"
-                            style="@style/Widget.Material3.Button.TonalButton"
+                        <TextView
+                            android:id="@+id/tvSetupSubtitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/setup_subtitle"
+                            android:textAlignment="center"
+                            android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/cardSetupStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="18dp"
+                            app:cardCornerRadius="18dp"
+                            app:cardElevation="0dp"
+                            app:strokeWidth="1dp">
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="match_parent"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingHorizontal="14dp">
+
+                                <ImageView
+                                    android:id="@+id/ivSetupStatusIcon"
+                                    android:layout_width="16dp"
+                                    android:layout_height="16dp"
+                                    android:contentDescription="@null"
+                                    android:src="@drawable/ic_mic_off" />
+
+                                <TextView
+                                    android:id="@+id/tvSetupStatusText"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:text="@string/status_disconnected"
+                                    android:textAppearance="?attr/textAppearanceLabelLarge"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <TextView
+                            android:id="@+id/tvSetupDeviceName"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:text="@string/usb_banner_btn_enable_usb" />
+                            android:layout_marginTop="8dp"
+                            android:textAppearance="?attr/textAppearanceBodySmall" />
                     </LinearLayout>
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
+                </com.google.android.material.card.MaterialCardView>
 
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
+                <!-- Smart Progressive USB Setup Banner -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardSetupUsbBanner"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:visibility="gone"
+                    app:cardCornerRadius="22dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="1dp">
 
-            <!-- Primary Connect Action -->
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSetupConnect"
-                android:layout_width="match_parent"
-                android:layout_height="58dp"
-                android:layout_marginTop="24dp"
-                android:text="@string/setup_connect_button"
-                android:textSize="16sp"
-                app:cornerRadius="18dp"
-                app:icon="@drawable/ic_mic"
-                app:iconGravity="textStart" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="18dp">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSetupSkip"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="@string/setup_skip_button" />
-        </LinearLayout>
-    </androidx.core.widget.NestedScrollView>
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
 
+                            <ImageView
+                                android:id="@+id/ivSetupUsbIcon"
+                                android:layout_width="20dp"
+                                android:layout_height="20dp"
+                                android:contentDescription="@string/usb_banner_title"
+                                android:src="@drawable/ic_usb" />
+
+                            <TextView
+                                android:id="@+id/tvSetupUsbTitle"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:text="@string/usb_banner_title"
+                                android:textAppearance="?attr/textAppearanceTitleSmall"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvSetupUsbMessage"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:gravity="end"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnSetupUsbDismiss"
+                                style="@style/Widget.Material3.Button.TextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/action_dismiss"
+                                android:visibility="gone" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnSetupUsbAction"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="@string/usb_banner_btn_enable_usb" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
+
+                <!-- Primary Connect Action -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSetupConnect"
+                    android:layout_width="match_parent"
+                    android:layout_height="58dp"
+                    android:layout_marginTop="24dp"
+                    android:text="@string/setup_connect_button"
+                    android:textSize="16sp"
+                    app:cornerRadius="18dp"
+                    app:icon="@drawable/ic_mic"
+                    app:iconGravity="textStart" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSetupSkip"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/setup_skip_button" />
+            </LinearLayout>
+        </androidx.core.widget.NestedScrollView>
+    </FrameLayout>
 </FrameLayout>

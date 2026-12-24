@@ -5,17 +5,17 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
-import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
-import com.google.android.material.color.MaterialColors
-import com.phonemic.handy.R
 
 /**
- * Draws soft voice-reactive concentric pulsing ripples and glow behind the hero Dictate button.
+ * Draws luminous voice-reactive bloom, 3 concentric pulsing halo rings, and a subtle
+ * rotating orbital highlight arc behind the 114 dp Hero Dictate Orb.
  */
 class OrbHaloView @JvmOverloads constructor(
     context: Context,
@@ -24,25 +24,29 @@ class OrbHaloView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private val density = resources.displayMetrics.density
-    private val readyColor: Int = MaterialColors.getColor(
-        this,
-        com.google.android.material.R.attr.colorPrimary,
-        ContextCompat.getColor(context, R.color.wave_ready_start)
-    )
-    private val activeColor: Int = ContextCompat.getColor(context, R.color.dictate_active_bg)
+    private var palette: ThemePalette = ThemePalettes.AURORA
+    private var whisperMode = false
 
     private val bloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
     }
+    private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.4f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val orbitRect = RectF()
 
     private var isActive = false
     private var isConnected = false
+    private var isSearching = false
     private var targetLevel = 0f
     private var smoothLevel = 0f
     private var activeBlend = 0f
     private var pulsePhase = 0f
+    private var orbitAngle = 0f
     private var lastFrameMs = 0L
     private var running = false
 
@@ -50,9 +54,20 @@ class OrbHaloView @JvmOverloads constructor(
         if (running) invalidate()
     }
 
-    fun setOrbState(connected: Boolean, active: Boolean) {
+    fun setThemePalette(newPalette: ThemePalette) {
+        palette = newPalette
+        invalidate()
+    }
+
+    fun setWhisperMode(enabled: Boolean) {
+        whisperMode = enabled
+        startIfNeeded()
+    }
+
+    fun setOrbState(connected: Boolean, active: Boolean, searching: Boolean = false) {
         isConnected = connected
         isActive = active
+        isSearching = searching
         startIfNeeded()
     }
 
@@ -104,23 +119,35 @@ class OrbHaloView @JvmOverloads constructor(
 
         val targetActive = if (isActive) 1f else 0f
         activeBlend += (targetActive - activeBlend) * (dt * 8f).coerceIn(0f, 1f)
-        val lvlAlpha = if (targetLevel > smoothLevel) dt * 20f else dt * 7f
+        val lvlAlpha = if (targetLevel > smoothLevel) dt * 22f else dt * 7.5f
         smoothLevel += (targetLevel - smoothLevel) * lvlAlpha.coerceIn(0f, 1f)
-        pulsePhase = (pulsePhase + dt * (0.45f + activeBlend * 0.55f)) % 1f
+        pulsePhase = (pulsePhase + dt * (0.42f + activeBlend * 0.58f)) % 1f
+        orbitAngle = (orbitAngle + dt * (45f + activeBlend * 115f + if (isSearching) 95f else 0f)) % 360f
 
         val cx = w * 0.5f
         val cy = h * 0.5f
         val maxR = (minOf(w, h) * 0.5f).coerceAtLeast(2f)
-        val baseOrbR = minOf(46f * density, maxR * 0.55f)
-        val tint = ColorUtils.blendARGB(readyColor, activeColor, activeBlend)
+        // Orb is 114 dp diameter -> 57 dp radius.
+        val baseOrbR = minOf(57f * density, maxR * 0.60f)
 
-        // Soft ambient glow behind the button.
+        val readyAccent = if (whisperMode) {
+            ColorUtils.blendARGB(palette.orbReadyStart, palette.whisperAccent, 0.55f)
+        } else {
+            palette.orbReadyStart
+        }
+        val tint = ColorUtils.blendARGB(readyAccent, palette.orbActiveStart, activeBlend)
+        val tintEnd = ColorUtils.blendARGB(palette.orbReadyEnd, palette.orbActiveEnd, activeBlend)
+
+        // 1. Rich soft ambient glow bloom behind the orb.
+        val maxBloomAlpha = if (palette.isLight) 0.34f else 0.58f
         val glowAlpha = when {
-            activeBlend > 0.05f -> 0.16f + activeBlend * 0.24f + smoothLevel * 0.18f
-            isConnected -> 0.10f + smoothLevel * 0.08f
-            else -> 0.04f
-        }.coerceIn(0f, 0.52f)
-        val glowR = (baseOrbR + (maxR - baseOrbR) * (0.45f + activeBlend * 0.35f + smoothLevel * 0.20f))
+            activeBlend > 0.05f -> 0.22f + activeBlend * 0.24f + smoothLevel * 0.20f
+            isConnected -> 0.14f + smoothLevel * 0.12f
+            isSearching -> 0.12f
+            else -> 0.05f
+        }.coerceIn(0f, maxBloomAlpha)
+
+        val glowR = (baseOrbR + (maxR - baseOrbR) * (0.50f + activeBlend * 0.30f + smoothLevel * 0.20f))
             .coerceIn(1f, maxR)
 
         bloomPaint.shader = RadialGradient(
@@ -129,21 +156,48 @@ class OrbHaloView @JvmOverloads constructor(
             glowR,
             intArrayOf(
                 ColorUtils.setAlphaComponent(tint, (glowAlpha * 255).toInt()),
+                ColorUtils.setAlphaComponent(tintEnd, (glowAlpha * 110).toInt()),
                 Color.TRANSPARENT
             ),
-            floatArrayOf(0.35f, 1f),
+            floatArrayOf(0.32f, 0.68f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, glowR, bloomPaint)
 
-        // Expanding concentric ripples while actively dictating.
+        // 2. Subtle rotating luminous orbital ring hugging the orb when active, ready, or searching.
+        if (isConnected || isSearching || activeBlend > 0.05f) {
+            val orbitR = baseOrbR + 6f * density + smoothLevel * 3.5f * density
+            orbitRect.set(cx - orbitR, cy - orbitR, cx + orbitR, cy + orbitR)
+            val arcAlpha = when {
+                activeBlend > 0.05f -> (165 + activeBlend * 75).toInt().coerceIn(0, 240)
+                isSearching -> 170
+                else -> 115
+            }
+            canvas.save()
+            canvas.rotate(orbitAngle, cx, cy)
+            orbitPaint.shader = SweepGradient(
+                cx,
+                cy,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    ColorUtils.setAlphaComponent(tint, arcAlpha / 2),
+                    ColorUtils.setAlphaComponent(tintEnd, arcAlpha),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.35f, 0.65f, 1f)
+            )
+            canvas.drawArc(orbitRect, 0f, 360f, false, orbitPaint)
+            canvas.restore()
+        }
+
+        // 3. Three expanding voice-reactive concentric halo ripples while actively dictating.
         if (activeBlend > 0.04f) {
-            for (ring in 0 until 2) {
-                val p = (pulsePhase + ring * 0.5f) % 1f
-                val r = baseOrbR + (maxR - baseOrbR) * (0.12f + p * (0.72f + smoothLevel * 0.16f))
-                val alpha = ((1f - p) * (1f - p) * activeBlend * (0.55f + smoothLevel * 0.35f) * 255f)
+            for (ring in 0 until 3) {
+                val p = (pulsePhase + ring / 3f) % 1f
+                val r = baseOrbR + (maxR - baseOrbR) * (0.10f + p * (0.76f + smoothLevel * 0.14f))
+                val alpha = ((1f - p) * (1f - p) * activeBlend * (0.58f + smoothLevel * 0.32f) * 255f)
                     .toInt()
-                    .coerceIn(0, 180)
+                    .coerceIn(0, 195)
                 ringPaint.color = ColorUtils.setAlphaComponent(tint, alpha)
                 canvas.drawCircle(cx, cy, r, ringPaint)
             }

@@ -12,10 +12,7 @@ import android.graphics.Shader
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
-import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
-import com.google.android.material.color.MaterialColors
-import com.phonemic.handy.R
 import com.phonemic.handy.audio.AudioMeterFrame
 import kotlin.math.PI
 import kotlin.math.abs
@@ -32,10 +29,11 @@ enum class WaveformMode {
 }
 
 /**
- * Hardware-accelerated 60 fps organic voice waveform combining:
- * 1. A voice-reactive ambient radial aura glow,
- * 2. Three layered luminous flowing harmonic ribbons, and
- * 3. Center-weighted symmetric rounded capsule spectrum bars driven by live 48 kHz PCM frames.
+ * 60 fps liquid-light voice visualizer combining:
+ * 1. Wide voice-reactive nebula glow,
+ * 2. Three filled translucent mirrored silk wave ribbons + glowing specular crests,
+ * 3. 39 ultra-crisp center-weighted glassy spectrum needles with luminous peak-hold sparkles,
+ * 4. Full live `ThemePalette` and Whisper Mode visual sensitivity support.
  */
 class VoiceWaveformView @JvmOverloads constructor(
     context: Context,
@@ -44,60 +42,55 @@ class VoiceWaveformView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private val density = resources.displayMetrics.density
+    private var palette: ThemePalette = ThemePalettes.AURORA
+    private var whisperMode: Boolean = false
 
-    private val primaryColor: Int = MaterialColors.getColor(
-        this,
-        com.google.android.material.R.attr.colorPrimary,
-        ContextCompat.getColor(context, R.color.wave_ready_start)
-    )
-    private val tertiaryColor: Int = MaterialColors.getColor(
-        this,
-        com.google.android.material.R.attr.colorTertiary,
-        ContextCompat.getColor(context, R.color.wave_ready_end)
-    )
-    private val idleColor: Int = MaterialColors.getColor(
-        this,
-        com.google.android.material.R.attr.colorOutline,
-        ContextCompat.getColor(context, R.color.status_idle_fg)
-    )
-    private val activeStartColor: Int = ContextCompat.getColor(context, R.color.wave_active_start)
-    private val activeMidColor: Int = ContextCompat.getColor(context, R.color.wave_active_mid)
-    private val activeEndColor: Int = ContextCompat.getColor(context, R.color.wave_active_end)
-
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val ribbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val ribbonFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val ribbonStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
+    private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
     }
-    private val barHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val barHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val peakDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
     private val barRect = RectF()
-    private val ribbonPath = Path()
+    private val ribbonFillPath = Path()
+    private val ribbonTopPath = Path()
+    private val ribbonBottomPath = Path()
 
     private var mode: WaveformMode = WaveformMode.DISCONNECTED
     private var targetLevel: Float = 0f
     private val targetBands = FloatArray(AudioMeterFrame.BAND_COUNT)
 
-    // Smoothly interpolated animation state (updated every display frame).
     private var smoothLevel: Float = 0f
-    private var activeBlend: Float = 0f // 0 = calm Ready, 1 = vibrant Activated
-    private var connectedBlend: Float = 0f // 0 = disconnected/muted, 1 = live mic
+    private var activeBlend: Float = 0f
+    private var connectedBlend: Float = 0f
+    private var whisperBlend: Float = 0f
     private val barHeights = FloatArray(BAR_COUNT)
+    private val peakHeights = FloatArray(BAR_COUNT)
     private var phase: Float = 0f
     private var lastFrameTimeMs: Long = 0L
     private var animating: Boolean = false
 
     private val frameRunnable = Runnable {
-        if (animating) {
-            invalidate()
-        }
+        if (animating) invalidate()
+    }
+
+    fun setThemePalette(newPalette: ThemePalette) {
+        palette = newPalette
+        invalidate()
+    }
+
+    fun setWhisperMode(enabled: Boolean) {
+        whisperMode = enabled
+        ensureAnimating()
     }
 
     fun setMode(newMode: WaveformMode) {
@@ -168,8 +161,9 @@ class VoiceWaveformView @JvmOverloads constructor(
         val cy = h * 0.5f
 
         drawAmbientAura(canvas, w, h, cx, cy)
-        drawFlowingRibbons(canvas, w, h, cy)
-        drawSpectrumBars(canvas, w, h, cy)
+        drawSilkWaveRibbons(canvas, w, h, cy)
+        drawCenterAxis(canvas, w, cy)
+        drawSpectrumNeedlesAndPeaks(canvas, w, h, cy)
 
         if (animating) {
             postOnAnimation(frameRunnable)
@@ -180,79 +174,95 @@ class VoiceWaveformView @JvmOverloads constructor(
         val targetActive = if (mode == WaveformMode.ACTIVE) 1f else 0f
         val targetConnected = when (mode) {
             WaveformMode.READY, WaveformMode.ACTIVE -> 1f
-            WaveformMode.SEARCHING -> 0.35f
+            WaveformMode.SEARCHING -> 0.40f
             WaveformMode.MUTED, WaveformMode.DISCONNECTED -> 0f
         }
+        val targetWhisper = if (whisperMode) 1f else 0f
 
         val blendRate = (dt * 7.5f).coerceIn(0f, 1f)
         activeBlend += (targetActive - activeBlend) * blendRate
         connectedBlend += (targetConnected - connectedBlend) * blendRate
+        whisperBlend += (targetWhisper - whisperBlend) * blendRate
 
-        // Fast attack, smooth musical release for overall loudness.
-        val levelAlpha = if (targetLevel > smoothLevel) {
-            (dt * 24f).coerceIn(0f, 1f)
-        } else {
-            (dt * 7.5f).coerceIn(0f, 1f)
-        }
-        smoothLevel += (targetLevel - smoothLevel) * levelAlpha
+        val levelAlpha = if (targetLevel > smoothLevel) (dt * 26f) else (dt * 8f)
+        smoothLevel += (targetLevel - smoothLevel) * levelAlpha.coerceIn(0f, 1f)
 
-        // Phase advances faster when actively dictating and speaking.
         val speed = when (mode) {
-            WaveformMode.ACTIVE -> 3.6f + smoothLevel * 5.2f
-            WaveformMode.READY -> 1.5f + smoothLevel * 2.4f
-            WaveformMode.SEARCHING -> 2.4f
-            WaveformMode.MUTED, WaveformMode.DISCONNECTED -> 0.7f
+            WaveformMode.ACTIVE -> 3.8f + smoothLevel * 5.8f
+            WaveformMode.READY -> 1.6f + smoothLevel * 2.8f
+            WaveformMode.SEARCHING -> 2.7f
+            WaveformMode.MUTED, WaveformMode.DISCONNECTED -> 0.65f
         }
         phase += dt * speed
         if (phase > 10_000f) phase -= 10_000f
 
+        val whisperSensitivity = 1f + whisperBlend * 0.30f
         val half = (BAR_COUNT - 1) / 2f
+
         for (i in 0 until BAR_COUNT) {
-            val normDist = abs(i - half) / half // 0 at center, 1 at edges
-            // Bell-shaped envelope so center bars tower naturally while edges stay delicate.
-            val envelope = exp(-0.5 * (normDist / 0.50).pow(2.0)).toFloat()
+            val normDist = abs(i - half) / half
+            val envelope = exp(-0.5 * (normDist / 0.49).pow(2.0)).toFloat()
 
             val bandIdx = ((1f - normDist) * (AudioMeterFrame.BAND_COUNT - 1)).toInt()
                 .coerceIn(0, AudioMeterFrame.BAND_COUNT - 1)
-            val secondaryBandIdx = (i * 3 + 2) % AudioMeterFrame.BAND_COUNT
-            val rawVoice = targetBands[bandIdx] * 0.70f + targetBands[secondaryBandIdx] * 0.30f
+            val secondaryBandIdx = (i * 5 + 3) % AudioMeterFrame.BAND_COUNT
+            val rawVoice = ((targetBands[bandIdx] * 0.68f + targetBands[secondaryBandIdx] * 0.32f) * whisperSensitivity)
+                .coerceIn(0f, 1.15f)
 
             val targetBar = when (mode) {
                 WaveformMode.ACTIVE -> {
-                    val harmonic = 0.08f + 0.07f * sin(phase * 1.4f + i * 0.42f)
-                    val voiceBoost = (rawVoice * 0.92f + smoothLevel * 0.35f).coerceIn(0f, 1.15f)
-                    (harmonic + voiceBoost * 0.88f) * envelope
+                    val harmonic = 0.08f + 0.07f * sin(phase * 1.45f + i * 0.38f)
+                    val voiceBoost = (rawVoice * 0.94f + smoothLevel * 0.36f).coerceIn(0f, 1.15f)
+                    (harmonic + voiceBoost * 0.90f) * envelope
                 }
                 WaveformMode.READY -> {
-                    val gentleBreath = 0.05f + 0.03f * sin(phase * 0.9f + i * 0.32f)
-                    val softVoice = (rawVoice * 0.45f + smoothLevel * 0.22f)
+                    val gentleBreath = 0.055f + 0.035f * sin(phase * 0.95f + i * 0.30f)
+                    val softVoice = (rawVoice * 0.56f + smoothLevel * 0.25f)
                     (gentleBreath + softVoice) * envelope
                 }
                 WaveformMode.SEARCHING -> {
-                    val traveling = (sin(phase * 1.8f - i * 0.38f) * 0.5f + 0.5f)
-                    (0.04f + 0.14f * traveling.pow(2f)) * envelope
+                    val traveling = (sin(phase * 1.85f - i * 0.32f) * 0.5f + 0.5f)
+                    (0.035f + 0.16f * traveling.pow(2f)) * envelope
                 }
                 WaveformMode.MUTED, WaveformMode.DISCONNECTED -> {
-                    0.025f * (0.4f + 0.6f * envelope)
+                    0.02f * (0.4f + 0.6f * envelope)
                 }
-            }.coerceIn(0.02f, 1f)
+            }.coerceIn(0.018f, 1f)
 
-            val alpha = if (targetBar > barHeights[i]) {
-                (dt * 26f).coerceIn(0f, 1f)
+            val alpha = if (targetBar > barHeights[i]) (dt * 28f) else (dt * 10.5f)
+            barHeights[i] += (targetBar - barHeights[i]) * alpha.coerceIn(0f, 1f)
+
+            // Peak-hold sparkles rise instantly with voice peaks and float smoothly down.
+            if (barHeights[i] >= peakHeights[i]) {
+                peakHeights[i] = barHeights[i]
             } else {
-                (dt * 9.5f).coerceIn(0f, 1f)
+                peakHeights[i] = (peakHeights[i] - dt * 0.42f).coerceAtLeast(barHeights[i])
             }
-            barHeights[i] += (targetBar - barHeights[i]) * alpha
         }
     }
 
+    private fun currentStartColor(): Int {
+        val ready = ColorUtils.blendARGB(palette.waveReadyStart, palette.whisperAccent, whisperBlend * 0.45f)
+        return ColorUtils.blendARGB(ready, palette.waveActiveStart, activeBlend)
+    }
+
+    private fun currentMidColor(): Int {
+        val ready = ColorUtils.blendARGB(palette.waveReadyMid, palette.whisperAccent, whisperBlend * 0.35f)
+        return ColorUtils.blendARGB(ready, palette.waveActiveMid, activeBlend)
+    }
+
+    private fun currentEndColor(): Int {
+        val ready = ColorUtils.blendARGB(palette.waveReadyEnd, palette.whisperAccent, whisperBlend * 0.35f)
+        return ColorUtils.blendARGB(ready, palette.waveActiveEnd, activeBlend)
+    }
+
     private fun drawAmbientAura(canvas: Canvas, w: Float, h: Float, cx: Float, cy: Float) {
-        val auraIntensity = (connectedBlend * 0.22f + activeBlend * 0.28f + smoothLevel * 0.24f)
-            .coerceIn(0f, 0.55f)
+        val auraIntensity = (connectedBlend * 0.20f + activeBlend * 0.28f + smoothLevel * 0.26f)
+            .coerceIn(0f, if (palette.isLight) 0.28f else 0.55f)
         if (auraIntensity <= 0.01f) return
 
-        val auraColor = ColorUtils.blendARGB(primaryColor, activeMidColor, activeBlend)
-        val radius = (minOf(w * 0.48f, h * 0.52f) * (0.72f + smoothLevel * 0.28f + activeBlend * 0.14f))
+        val auraColor = currentMidColor()
+        val radius = (minOf(w * 0.52f, h * 0.56f) * (0.72f + smoothLevel * 0.28f + activeBlend * 0.14f))
             .coerceAtLeast(1f)
 
         glowPaint.shader = RadialGradient(
@@ -264,23 +274,25 @@ class VoiceWaveformView @JvmOverloads constructor(
                 ColorUtils.setAlphaComponent(auraColor, (auraIntensity * 95).toInt()),
                 Color.TRANSPARENT
             ),
-            floatArrayOf(0f, 0.55f, 1f),
+            floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, radius, glowPaint)
     }
 
-    private fun drawFlowingRibbons(canvas: Canvas, w: Float, h: Float, cy: Float) {
-        val horizMargin = 16f * density
+    private fun drawSilkWaveRibbons(canvas: Canvas, w: Float, h: Float, cy: Float) {
+        val horizMargin = 10f * density
         val endX = (w - horizMargin).coerceAtLeast(horizMargin + 1f)
         val usableW = (endX - horizMargin).coerceAtLeast(1f)
-        val maxAmp = h * (0.14f + activeBlend * 0.20f) * (0.30f + smoothLevel * 0.95f) * (0.25f + connectedBlend * 0.75f)
+        val maxAmp = h * (0.16f + activeBlend * 0.22f) *
+            (0.26f + smoothLevel * 1.05f) *
+            (0.22f + connectedBlend * 0.78f)
 
-        val cStart = ColorUtils.blendARGB(primaryColor, activeStartColor, activeBlend)
-        val cMid = ColorUtils.blendARGB(tertiaryColor, activeMidColor, activeBlend)
-        val cEnd = ColorUtils.blendARGB(primaryColor, activeEndColor, activeBlend)
+        val cStart = currentStartColor()
+        val cMid = currentMidColor()
+        val cEnd = currentEndColor()
 
-        val baseShader = LinearGradient(
+        val shader = LinearGradient(
             horizMargin,
             cy,
             endX,
@@ -292,64 +304,114 @@ class VoiceWaveformView @JvmOverloads constructor(
                 cEnd,
                 ColorUtils.setAlphaComponent(cEnd, 0)
             ),
-            floatArrayOf(0f, 0.16f, 0.5f, 0.84f, 1f),
+            floatArrayOf(0f, 0.15f, 0.5f, 0.85f, 1f),
             Shader.TileMode.CLAMP
         )
-        ribbonPaint.shader = baseShader
+        ribbonFillPaint.shader = shader
+        ribbonStrokePaint.shader = shader
 
-        val layers = 3
-        val steps = 64
-        for (layer in 0 until layers) {
-            ribbonPath.reset()
+        val steps = 72
+        for (layer in 0 until 3) {
+            ribbonFillPath.reset()
+            ribbonTopPath.reset()
+            ribbonBottomPath.reset()
+
             val layerScale = when (layer) {
                 0 -> 1.0f
-                1 -> 0.72f
-                else -> 0.46f
+                1 -> 0.74f
+                else -> 0.50f
             }
-            val freq = 2.0f + layer * 0.95f
-            val phaseShift = layer * 1.85f
-            val alphaFrac = when (layer) {
-                0 -> 0.52f
-                1 -> 0.34f
-                else -> 0.22f
-            } * (0.35f + connectedBlend * 0.65f)
+            val freq = 1.6f + layer * 0.85f
+            val shift = layer * 2.05f
 
-            ribbonPaint.alpha = (alphaFrac * 255f).toInt().coerceIn(0, 255)
-            ribbonPaint.strokeWidth = (if (layer == 0) 2.4f else 1.6f) * density
+            val topPointsX = FloatArray(steps + 1)
+            val topPointsY = FloatArray(steps + 1)
+            val botPointsY = FloatArray(steps + 1)
 
             for (s in 0..steps) {
                 val t = s.toFloat() / steps
                 val x = horizMargin + usableW * t
-                // Taper gracefully to zero at both left and right edges.
-                val edgeTaper = sin(PI * t).toFloat().pow(1.8f)
-                val wave = sin(t * PI.toFloat() * 2f * freq + phase * (1.1f + layer * 0.28f) + phaseShift)
-                val harmonic = sin(t * PI.toFloat() * 2f * (freq * 1.6f) - phase * 0.7f) * 0.35f
-                val y = cy + (wave + harmonic) * maxAmp * layerScale * edgeTaper
-                if (s == 0) {
-                    ribbonPath.moveTo(x, y)
-                } else {
-                    ribbonPath.lineTo(x, y)
-                }
+                val edgeTaper = sin(PI * t).toFloat().pow(1.75f)
+                val carrier = sin(t * PI.toFloat() * 2f * freq + phase * (1.05f + layer * 0.24f) + shift)
+                val harmonic = sin(t * PI.toFloat() * 2f * (freq * 1.55f) - phase * 0.75f + shift) * 0.42f
+                val env = (0.35f + 0.65f * abs(carrier * 0.7f + harmonic * 0.5f)) * maxAmp * layerScale * edgeTaper
+                val offsetWave = (carrier * 0.30f) * maxAmp * 0.45f * layerScale * edgeTaper
+
+                topPointsX[s] = x
+                topPointsY[s] = cy - env + offsetWave
+                botPointsY[s] = cy + env + offsetWave
             }
-            canvas.drawPath(ribbonPath, ribbonPaint)
+
+            // Build symmetric translucent filled ribbon + luminous crests.
+            ribbonFillPath.moveTo(topPointsX[0], topPointsY[0])
+            ribbonTopPath.moveTo(topPointsX[0], topPointsY[0])
+            ribbonBottomPath.moveTo(topPointsX[0], botPointsY[0])
+            for (s in 1..steps) {
+                ribbonFillPath.lineTo(topPointsX[s], topPointsY[s])
+                ribbonTopPath.lineTo(topPointsX[s], topPointsY[s])
+                ribbonBottomPath.lineTo(topPointsX[s], botPointsY[s])
+            }
+            for (s in steps downTo 0) {
+                ribbonFillPath.lineTo(topPointsX[s], botPointsY[s])
+            }
+            ribbonFillPath.close()
+
+            val fillAlpha = when (layer) {
+                0 -> 0.16f + activeBlend * 0.10f
+                1 -> 0.11f + activeBlend * 0.08f
+                else -> 0.08f + activeBlend * 0.05f
+            } * (0.30f + connectedBlend * 0.70f)
+            ribbonFillPaint.alpha = (fillAlpha * 255f).toInt().coerceIn(0, 95)
+            canvas.drawPath(ribbonFillPath, ribbonFillPaint)
+
+            val strokeAlpha = when (layer) {
+                0 -> 0.62f + activeBlend * 0.28f
+                1 -> 0.38f + activeBlend * 0.20f
+                else -> 0.22f + activeBlend * 0.14f
+            } * (0.35f + connectedBlend * 0.65f)
+            ribbonStrokePaint.alpha = (strokeAlpha * 255f).toInt().coerceIn(0, 235)
+            ribbonStrokePaint.strokeWidth = (if (layer == 0) 2.0f else 1.25f) * density
+            canvas.drawPath(ribbonTopPath, ribbonStrokePaint)
+            canvas.drawPath(ribbonBottomPath, ribbonStrokePaint)
         }
     }
 
-    private fun drawSpectrumBars(canvas: Canvas, w: Float, h: Float, cy: Float) {
-        val horizPad = 24f * density
+    private fun drawCenterAxis(canvas: Canvas, w: Float, cy: Float) {
+        val margin = 20f * density
+        val endX = (w - margin).coerceAtLeast(margin + 1f)
+        val lineColor = ColorUtils.blendARGB(palette.textSecondary, currentMidColor(), 0.45f + activeBlend * 0.35f)
+        axisPaint.shader = LinearGradient(
+            margin,
+            cy,
+            endX,
+            cy,
+            intArrayOf(
+                Color.TRANSPARENT,
+                ColorUtils.setAlphaComponent(lineColor, 95),
+                ColorUtils.setAlphaComponent(lineColor, 150),
+                ColorUtils.setAlphaComponent(lineColor, 95),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.2f, 0.5f, 0.8f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawLine(margin, cy, endX, cy, axisPaint)
+    }
+
+    private fun drawSpectrumNeedlesAndPeaks(canvas: Canvas, w: Float, h: Float, cy: Float) {
+        val horizPad = 20f * density
         val endX = (w - horizPad).coerceAtLeast(horizPad + 1f)
         val usableW = (endX - horizPad).coerceAtLeast(1f)
         val slotW = usableW / BAR_COUNT
-        val barW = (slotW * 0.50f).coerceIn(3f * density, 7.5f * density)
+        val barW = (slotW * 0.46f).coerceIn(2.6f * density, 5.5f * density)
         val corner = barW * 0.5f
-        val maxBarHalfH = h * (0.33f + activeBlend * 0.11f)
-        val minBarHalfH = 2.5f * density
+        val maxBarHalfH = h * (0.35f + activeBlend * 0.11f)
+        val minBarHalfH = 2.2f * density
 
-        val readyStart = ColorUtils.blendARGB(idleColor, primaryColor, connectedBlend)
-        val readyEnd = ColorUtils.blendARGB(idleColor, tertiaryColor, connectedBlend)
-        val cLeft = ColorUtils.blendARGB(readyStart, activeStartColor, activeBlend)
-        val cCenter = ColorUtils.blendARGB(readyEnd, activeMidColor, activeBlend)
-        val cRight = ColorUtils.blendARGB(readyStart, activeEndColor, activeBlend)
+        val idleTint = ColorUtils.setAlphaComponent(palette.textSecondary, 140)
+        val cLeft = ColorUtils.blendARGB(idleTint, currentStartColor(), connectedBlend)
+        val cCenter = ColorUtils.blendARGB(idleTint, currentMidColor(), connectedBlend)
+        val cRight = ColorUtils.blendARGB(idleTint, currentEndColor(), connectedBlend)
 
         barPaint.shader = LinearGradient(
             horizPad,
@@ -361,32 +423,32 @@ class VoiceWaveformView @JvmOverloads constructor(
             Shader.TileMode.CLAMP
         )
 
-        val haloAlpha = ((0.12f + activeBlend * 0.22f) * (0.3f + smoothLevel * 0.7f) * 255f)
+        val haloAlpha = ((0.14f + activeBlend * 0.24f) * (0.35f + smoothLevel * 0.65f) * 255f)
             .toInt()
-            .coerceIn(0, 95)
+            .coerceIn(0, 110)
         barHaloPaint.color = ColorUtils.setAlphaComponent(cCenter, haloAlpha)
+
+        val sparkleColor = if (palette.isLight) cCenter else ColorUtils.blendARGB(cCenter, Color.WHITE, 0.55f)
 
         for (i in 0 until BAR_COUNT) {
             val xCenter = horizPad + slotW * (i + 0.5f)
-            val halfH = (minBarHalfH + barHeights[i] * (maxBarHalfH - minBarHalfH))
+            val halfH = minBarHalfH + barHeights[i] * (maxBarHalfH - minBarHalfH)
 
-            // Soft luminous halo behind active taller bars.
-            if (activeBlend > 0.08f && halfH > 10f * density) {
-                val haloPad = 2.6f * density
+            if (activeBlend > 0.06f && halfH > 10f * density) {
+                val haloPad = 2.4f * density
                 barRect.set(
                     xCenter - barW * 0.5f - haloPad,
-                    cy - halfH - haloPad * 0.5f,
+                    cy - halfH - haloPad * 0.4f,
                     xCenter + barW * 0.5f + haloPad,
-                    cy + halfH + haloPad * 0.5f
+                    cy + halfH + haloPad * 0.4f
                 )
                 canvas.drawRoundRect(barRect, corner + haloPad, corner + haloPad, barHaloPaint)
             }
 
-            // Crisp foreground capsule bar.
             barPaint.alpha = when (mode) {
-                WaveformMode.MUTED, WaveformMode.DISCONNECTED -> 110
-                WaveformMode.SEARCHING -> 175
-                WaveformMode.READY -> 220
+                WaveformMode.MUTED, WaveformMode.DISCONNECTED -> 95
+                WaveformMode.SEARCHING -> 185
+                WaveformMode.READY -> 225
                 WaveformMode.ACTIVE -> 255
             }
             barRect.set(
@@ -396,10 +458,22 @@ class VoiceWaveformView @JvmOverloads constructor(
                 cy + halfH
             )
             canvas.drawRoundRect(barRect, corner, corner, barPaint)
+
+            // Floating peak-hold sparkles above & below lively bars.
+            if (connectedBlend > 0.5f && peakHeights[i] > 0.14f) {
+                val peakH = minBarHalfH + peakHeights[i] * (maxBarHalfH - minBarHalfH) + 5.5f * density
+                val dotAlpha = ((peakHeights[i] * (0.45f + activeBlend * 0.55f)) * 215f)
+                    .toInt()
+                    .coerceIn(0, 225)
+                peakDotPaint.color = ColorUtils.setAlphaComponent(sparkleColor, dotAlpha)
+                val dotR = barW * 0.45f
+                canvas.drawCircle(xCenter, cy - peakH, dotR, peakDotPaint)
+                canvas.drawCircle(xCenter, cy + peakH, dotR, peakDotPaint)
+            }
         }
     }
 
     companion object {
-        private const val BAR_COUNT = 31
+        private const val BAR_COUNT = 39
     }
 }

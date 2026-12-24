@@ -26,6 +26,7 @@ import com.phonemic.handy.net.ConnectionSnapshot
 import com.phonemic.handy.net.ConnectionTransport
 import com.phonemic.handy.net.TransportManager
 import com.phonemic.handy.prefs.AppPrefs
+import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.protocol.Protocol
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +46,7 @@ data class ServiceUiState(
     val deviceName: String = "",
     val isMuted: Boolean = false,
     val isDictating: Boolean = false,
+    val whisperMode: Boolean = false,
     val dictationStartedElapsedMs: Long = 0L,
     val errorMessage: String? = null
 ) {
@@ -90,7 +92,8 @@ class MicStreamService : Service() {
         super.onCreate()
         prefs = AppPrefs(this)
         val deviceName = TransportManager.resolveFriendlyDeviceName(this)
-        _uiState.update { it.copy(deviceName = deviceName) }
+        val initialWhisper = prefs.whisperMode
+        _uiState.update { it.copy(deviceName = deviceName, whisperMode = initialWhisper) }
 
         audioEngine = AudioCaptureEngine(
             onAudioFrame = { bytes, length, meter ->
@@ -104,7 +107,9 @@ class MicStreamService : Service() {
                 _audioMeter.value = AudioMeterFrame.SILENT
                 _uiState.update { it.copy(errorMessage = message) }
             }
-        )
+        ).apply {
+            setWhisperMode(initialWhisper)
+        }
 
         transportManager = TransportManager(
             context = this,
@@ -130,6 +135,22 @@ class MicStreamService : Service() {
             ACTION_TOGGLE_MUTE -> {
                 if (isRunning) {
                     setMuted(!isMuted)
+                }
+            }
+            ACTION_TOGGLE_WHISPER -> {
+                val nextWhisper = !prefs.whisperMode
+                prefs.whisperMode = nextWhisper
+                audioEngine.setWhisperMode(nextWhisper)
+                _uiState.update { it.copy(whisperMode = nextWhisper) }
+                // If user selected VOICE_COMMUNICATION, restart AudioRecord so Whisper Mode bypasses its noise gate.
+                if (isRunning && !isMuted && _uiState.value.isConnected &&
+                    prefs.audioSource == AudioSourceOption.VOICE_COMMUNICATION
+                ) {
+                    audioEngine.stop()
+                    audioEngine.start(prefs.audioSource)
+                }
+                if (isRunning) {
+                    updateNotification()
                 }
             }
             ACTION_TRIGGER_TOGGLE -> {
@@ -196,7 +217,10 @@ class MicStreamService : Service() {
     }
 
     private fun startStreaming() {
+        val currentWhisper = prefs.whisperMode
+        audioEngine.setWhisperMode(currentWhisper)
         if (isRunning) {
+            _uiState.update { it.copy(whisperMode = currentWhisper) }
             updateNotification()
             return
         }
@@ -210,6 +234,7 @@ class MicStreamService : Service() {
                 hostName = "",
                 isMuted = false,
                 isDictating = false,
+                whisperMode = currentWhisper,
                 dictationStartedElapsedMs = 0L,
                 errorMessage = null
             )
@@ -330,12 +355,17 @@ class MicStreamService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val title = when {
+        val baseTitle = when {
             state.isMuted && state.isConnected -> getString(R.string.notif_muted)
             state.isDictating && state.isConnected -> getString(R.string.notif_dictating)
             state.status == ServiceConnectionStatus.CONNECTED_USB -> getString(R.string.notif_streaming_usb)
             state.status == ServiceConnectionStatus.CONNECTED_WIFI -> getString(R.string.notif_streaming_wifi)
             else -> getString(R.string.notif_searching)
+        }
+        val title = if (state.whisperMode && state.isConnected && !state.isMuted) {
+            "$baseTitle · Whisper"
+        } else {
+            baseTitle
         }
 
         val subtitle = when {
@@ -468,6 +498,7 @@ class MicStreamService : Service() {
         const val ACTION_CONNECT = "com.phonemic.handy.action.CONNECT"
         const val ACTION_DISCONNECT = "com.phonemic.handy.action.DISCONNECT"
         const val ACTION_TOGGLE_MUTE = "com.phonemic.handy.action.TOGGLE_MUTE"
+        const val ACTION_TOGGLE_WHISPER = "com.phonemic.handy.action.TOGGLE_WHISPER"
         const val ACTION_TRIGGER_TOGGLE = "com.phonemic.handy.action.TRIGGER_TOGGLE"
         const val ACTION_TRIGGER_START = "com.phonemic.handy.action.TRIGGER_START"
         const val ACTION_TRIGGER_STOP = "com.phonemic.handy.action.TRIGGER_STOP"
