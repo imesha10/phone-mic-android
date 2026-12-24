@@ -1,7 +1,9 @@
 package com.phonemic.handy
 
 import com.phonemic.handy.audio.AudioCaptureEngine
+import com.phonemic.handy.audio.WhisperConfig
 import com.phonemic.handy.audio.WhisperDspProcessor
+import com.phonemic.handy.audio.WhisperPreset
 import com.phonemic.handy.protocol.Protocol
 import kotlin.math.PI
 import kotlin.math.sin
@@ -103,30 +105,52 @@ class ProtocolTest {
     }
 
     @Test
-    fun whisperDspBoostsQuietSpeechWithoutClippingLoudSounds() {
-        val dsp = WhisperDspProcessor()
+    fun whisperDspBoostsQuietSpeechAttenuatesLowRumbleAndLimitsPeaks() {
+        val dsp = WhisperDspProcessor(Protocol.SAMPLE_RATE_HZ.toDouble())
+        val cfg = WhisperPreset.BALANCED.config
 
-        // Generate quiet whisper-level 1 kHz sine (~ -34 dBFS, amplitude 0.02)
+        // 1. Quiet whisper-level 2.2 kHz formant tone (~ -36 dBFS, amplitude 0.015)
         val quietFrame = ByteArray(Protocol.BYTES_PER_FRAME)
         for (i in 0 until Protocol.SAMPLES_PER_FRAME) {
-            val s = (sin(2.0 * PI * 1000.0 * i / Protocol.SAMPLE_RATE_HZ) * 0.02 * 32767.0).toInt()
+            val s = (sin(2.0 * PI * 2200.0 * i / Protocol.SAMPLE_RATE_HZ) * 0.015 * 32767.0).toInt()
             quietFrame[i * 2] = (s and 0xFF).toByte()
             quietFrame[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
         }
         val beforeRms = AudioCaptureEngine.computeNormalizedRms(quietFrame, quietFrame.size)
-        // Run 4 frames so adaptive gain settles.
         var boosted = quietFrame.copyOf()
-        repeat(4) {
+        var lastTelemetry = dsp.processFrame(boosted, boosted.size, cfg, applyToPcm = true, seq = 1L)
+        repeat(5) { idx ->
             boosted = quietFrame.copyOf()
-            dsp.processInPlace(boosted, boosted.size)
+            lastTelemetry = dsp.processFrame(boosted, boosted.size, cfg, applyToPcm = true, seq = idx + 2L)
         }
         val afterRms = AudioCaptureEngine.computeNormalizedRms(boosted, boosted.size)
         assertTrue("Expected whisper boost ($afterRms > ${beforeRms * 3f})", afterRms > beforeRms * 3f)
+        assertTrue("Expected noise gate to open on whispered formant", lastTelemetry.gateOpen)
+        assertTrue("Expected positive gain lift (${lastTelemetry.appliedGainDb} dB)", lastTelemetry.appliedGainDb > 10f)
 
-        // Verify pure silence stays silent (noise floor guard).
+        // 2. Verify high-pass filter attenuates low-frequency 40 Hz breath rumble compared to 2.2 kHz.
+        val hpDsp = WhisperDspProcessor(Protocol.SAMPLE_RATE_HZ.toDouble())
+        val hpCfg = WhisperConfig(gainDb = 6f, upwardCompression = 0f, formantBoostDb = 0f, clarityAirDb = 0f, highPassHz = 240f, noiseGateDb = -65f)
+        val rumbleFrame = ByteArray(Protocol.BYTES_PER_FRAME)
+        for (i in 0 until Protocol.SAMPLES_PER_FRAME) {
+            val s = (sin(2.0 * PI * 40.0 * i / Protocol.SAMPLE_RATE_HZ) * 0.25 * 32767.0).toInt()
+            rumbleFrame[i * 2] = (s and 0xFF).toByte()
+            rumbleFrame[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+        }
+        var rumbleOut = rumbleFrame.copyOf()
+        repeat(5) { idx ->
+            rumbleOut = rumbleFrame.copyOf()
+            hpDsp.processFrame(rumbleOut, rumbleOut.size, hpCfg, applyToPcm = true, seq = idx + 1L)
+        }
+        val rumbleBefore = AudioCaptureEngine.computeNormalizedRms(rumbleFrame, rumbleFrame.size)
+        val rumbleAfter = AudioCaptureEngine.computeNormalizedRms(rumbleOut, rumbleOut.size)
+        assertTrue("Expected 240 Hz HPF to cut 40 Hz rumble ($rumbleAfter < $rumbleBefore)", rumbleAfter < rumbleBefore * 0.45f)
+
+        // 3. Verify pure silence stays silent (soft noise floor gate).
         val silent = ByteArray(Protocol.BYTES_PER_FRAME)
         dsp.reset()
-        dsp.processInPlace(silent, silent.size)
+        val silentTel = dsp.processFrame(silent, silent.size, cfg, applyToPcm = true, seq = 99L)
         assertEquals(0f, AudioCaptureEngine.computeNormalizedRms(silent, silent.size), 1e-6f)
+        assertTrue(!silentTel.gateOpen)
     }
 }

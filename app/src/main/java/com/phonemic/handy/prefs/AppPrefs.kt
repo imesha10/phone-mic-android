@@ -2,6 +2,8 @@ package com.phonemic.handy.prefs
 
 import android.content.Context
 import android.media.MediaRecorder
+import com.phonemic.handy.audio.WhisperConfig
+import com.phonemic.handy.audio.WhisperPreset
 import com.phonemic.handy.ui.ThemePalettes
 
 enum class AudioSourceOption(val key: String, val androidSource: Int) {
@@ -50,6 +52,11 @@ class AppPrefs(context: Context) {
         get() = DictationMode.fromKey(prefs.getString(KEY_DICTATION_MODE, null))
         set(value) = prefs.edit().putString(KEY_DICTATION_MODE, value.key).apply()
 
+    /** Extra tail recording time (ms) after releasing Hold-to-Talk or tapping Stop (0..3000 ms). */
+    var stopDelayMs: Int
+        get() = prefs.getInt(KEY_STOP_DELAY_MS, DEFAULT_STOP_DELAY_MS).coerceIn(0, MAX_STOP_DELAY_MS)
+        set(value) = prefs.edit().putInt(KEY_STOP_DELAY_MS, value.coerceIn(0, MAX_STOP_DELAY_MS)).apply()
+
     var dismissedAdbTimeoutTip: Boolean
         get() = prefs.getBoolean(KEY_DISMISSED_ADB_TIMEOUT_TIP, false)
         set(value) = prefs.edit().putBoolean(KEY_DISMISSED_ADB_TIMEOUT_TIP, value).apply()
@@ -70,17 +77,59 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_WHISPER_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_WHISPER_MODE, value).apply()
 
+    var whisperConfig: WhisperConfig
+        get() {
+            val defaults = WhisperPreset.BALANCED.config
+            return WhisperConfig(
+                presetId = prefs.getString(KEY_WHISPER_PRESET, defaults.presetId) ?: defaults.presetId,
+                gainDb = prefs.getFloat(KEY_WHISPER_GAIN_DB, defaults.gainDb).coerceIn(6f, 26f),
+                upwardCompression = prefs.getFloat(KEY_WHISPER_UPWARD_COMP, defaults.upwardCompression).coerceIn(0f, 1f),
+                formantBoostDb = prefs.getFloat(KEY_WHISPER_FORMANT_DB, defaults.formantBoostDb).coerceIn(0f, 9f),
+                clarityAirDb = prefs.getFloat(KEY_WHISPER_CLARITY_DB, defaults.clarityAirDb).coerceIn(0f, 8f),
+                highPassHz = prefs.getFloat(KEY_WHISPER_HPF_HZ, defaults.highPassHz).coerceIn(80f, 300f),
+                noiseGateDb = prefs.getFloat(KEY_WHISPER_GATE_DB, defaults.noiseGateDb).coerceIn(-65f, -30f),
+                softLimiter = prefs.getBoolean(KEY_WHISPER_LIMITER, defaults.softLimiter),
+                bypassAndroidNs = prefs.getBoolean(KEY_WHISPER_BYPASS_NS, defaults.bypassAndroidNs)
+            )
+        }
+        set(value) {
+            prefs.edit()
+                .putString(KEY_WHISPER_PRESET, value.presetId)
+                .putFloat(KEY_WHISPER_GAIN_DB, value.gainDb)
+                .putFloat(KEY_WHISPER_UPWARD_COMP, value.upwardCompression)
+                .putFloat(KEY_WHISPER_FORMANT_DB, value.formantBoostDb)
+                .putFloat(KEY_WHISPER_CLARITY_DB, value.clarityAirDb)
+                .putFloat(KEY_WHISPER_HPF_HZ, value.highPassHz)
+                .putFloat(KEY_WHISPER_GATE_DB, value.noiseGateDb)
+                .putBoolean(KEY_WHISPER_LIMITER, value.softLimiter)
+                .putBoolean(KEY_WHISPER_BYPASS_NS, value.bypassAndroidNs)
+                .apply()
+        }
+
     companion object {
+        const val DEFAULT_STOP_DELAY_MS = 1000
+        const val MAX_STOP_DELAY_MS = 3000
+
         private const val PREFS_NAME = "phone_mic_prefs"
         private const val KEY_AUDIO_SOURCE = "audio_source"
         private const val KEY_PIN = "pin"
         private const val KEY_MANUAL_IP = "manual_ip"
         private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
         private const val KEY_DICTATION_MODE = "dictation_mode"
+        private const val KEY_STOP_DELAY_MS = "stop_delay_ms"
         private const val KEY_DISMISSED_ADB_TIMEOUT_TIP = "dismissed_adb_timeout_tip"
         private const val KEY_HAS_COMPLETED_SETUP = "has_completed_setup"
         private const val KEY_AUTO_CONNECT = "auto_connect"
         private const val KEY_THEME_ID = "theme_id"
         private const val KEY_WHISPER_MODE = "whisper_mode"
+        private const val KEY_WHISPER_PRESET = "whisper_preset"
+        private const val KEY_WHISPER_GAIN_DB = "whisper_gain_db"
+        private const val KEY_WHISPER_UPWARD_COMP = "whisper_upward_comp"
+        private const val KEY_WHISPER_FORMANT_DB = "whisper_formant_db"
+        private const val KEY_WHISPER_CLARITY_DB = "whisper_clarity_db"
+        private const val KEY_WHISPER_HPF_HZ = "whisper_hpf_hz"
+        private const val KEY_WHISPER_GATE_DB = "whisper_gate_db"
+        private const val KEY_WHISPER_LIMITER = "whisper_limiter"
+        private const val KEY_WHISPER_BYPASS_NS = "whisper_bypass_ns"
     }
 }

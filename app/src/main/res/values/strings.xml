@@ -14,13 +14,14 @@
 
     <string name="studio_state_listening">Listening</string>
     <string name="studio_state_whispering">Whispering</string>
+    <string name="studio_state_finishing">Finishing…</string>
     <string name="studio_state_ready">Ready</string>
     <string name="studio_state_muted">Mic Muted</string>
     <string name="studio_state_searching">Searching for Handy…</string>
     <string name="studio_state_disconnected">Disconnected</string>
 
     <string name="studio_sub_connected">%1$s · 48 kHz %2$s</string>
-    <string name="studio_sub_connected_whisper">%1$s · Whisper Boost (+19 dB)</string>
+    <string name="studio_sub_connected_whisper">%1$s · Whisper Boost (+%2$d dB)</string>
     <string name="studio_sub_muted">Tap the mic button to unmute</string>
     <string name="studio_sub_searching">Looking for Handy on USB or Wi-Fi</string>
     <string name="studio_sub_disconnected">Tap the button below to connect</string>
@@ -32,6 +33,8 @@
     <string name="orb_hint_tap_active">Tap to finish</string>
     <string name="orb_hint_hold_ready">Hold to dictate</string>
     <string name="orb_hint_hold_active">Release to finish</string>
+    <string name="orb_hint_finishing_tap">Capturing tail · tap to stop now</string>
+    <string name="orb_hint_finishing_hold">Capturing tail · hold to continue</string>
     <string name="orb_hint_connect">Tap to connect</string>
     <string name="orb_hint_connecting">Connecting to PC…</string>
     <string name="orb_hint_unmute">Tap to unmute</string>
@@ -56,6 +59,52 @@
     <string name="mode_hold_talk">Hold to Talk</string>
     <string name="mode_desc_tap">Tap the button once to start dictating and tap again to finish.</string>
     <string name="mode_desc_hold">Press and hold the button while speaking, then release to finish.</string>
+
+    <string name="settings_stop_delay_title">End-of-Recording Delay</string>
+    <string name="settings_stop_delay_desc">Keeps recording briefly after you release or tap stop so trailing words never get cut off.</string>
+    <string name="stop_delay_off">Off (0.0 s)</string>
+
+    <string name="settings_section_whisper">Whisper Mode Lab</string>
+    <string name="settings_open_whisper_lab">Customize &amp; Live-Test Whisper Mode</string>
+
+    <string name="whisper_lab_title">Whisper Mode Studio</string>
+    <string name="whisper_lab_subtitle">Tune acoustic enhancement &amp; test live</string>
+    <string name="whisper_lab_live_monitor">Live Raw vs. Enhanced Waveform</string>
+    <string name="whisper_lab_test_active">Mic Live</string>
+    <string name="whisper_lab_test_paused">Paused</string>
+    <string name="whisper_lab_db_placeholder">Whisper into your phone to test…</string>
+    <string name="whisper_lab_gate_open">● Voice Active</string>
+    <string name="whisper_lab_gate_quiet">○ Floor Quiet</string>
+    <string name="whisper_lab_gate_limiter">▲ Limiter Guard</string>
+    <string name="whisper_lab_legend">Dim inner wave = Raw mic · Bright outer wave = Whisper DSP output · Aim for the shaded ASR Sweet Spot.</string>
+
+    <string name="whisper_lab_presets">Presets</string>
+    <string name="whisper_preset_balanced">Balanced</string>
+    <string name="whisper_preset_ultra_quiet">Ultra-Quiet</string>
+    <string name="whisper_preset_close_mic">Close-Mic</string>
+    <string name="whisper_preset_natural">Natural</string>
+    <string name="whisper_preset_custom">Custom</string>
+    <string name="whisper_preset_custom_summary">Custom tuned parameters</string>
+
+    <string name="whisper_lab_section_dynamics">Gain &amp; Dynamics</string>
+    <string name="whisper_param_gain">Whisper Gain Boost</string>
+    <string name="whisper_param_gain_desc">Maximum clean amplification applied to whispered speech.</string>
+    <string name="whisper_param_upward">Upward Compression (Syllable Lift)</string>
+    <string name="whisper_param_upward_desc">Lifts quiet vowels and soft trailing consonants into the ASR sweet spot.</string>
+    <string name="whisper_param_gate">Soft Noise Floor Gate</string>
+    <string name="whisper_param_gate_desc">Gently reduces room/fan hiss below this threshold without slicing whisper starts.</string>
+
+    <string name="whisper_lab_section_eq">Acoustic Shaping (EQ)</string>
+    <string name="whisper_param_formant">Formant Presence (2.2 kHz)</string>
+    <string name="whisper_param_formant_desc">Sharpens mid-band vowel formants that whispered speech lacks pitch harmonics for.</string>
+    <string name="whisper_param_clarity">Consonant Clarity Air (3.8 kHz)</string>
+    <string name="whisper_param_clarity_desc">Restores crisp unvoiced consonants (/s/, /sh/, /f/, /t/) for accurate word boundaries.</string>
+    <string name="whisper_param_hpf">Breath &amp; Rumble Cut (High-Pass)</string>
+    <string name="whisper_param_hpf_desc">12 dB/oct Butterworth cut removing proximity breath puffs and low desk rumble.</string>
+
+    <string name="whisper_param_limiter">Soft breath &amp; pop limiter (prevents clipping)</string>
+    <string name="whisper_param_bypass_ns">Bypass Android voice noise suppression (recommended)</string>
+    <string name="whisper_lab_reset">Reset to Balanced Defaults</string>
 
     <string name="settings_section_connection">Connection</string>
     <string name="settings_auto_connect">Auto-connect when app opens</string>
@@ -87,6 +136,7 @@
     <string name="notif_streaming_usb">Streaming via USB</string>
     <string name="notif_streaming_wifi">Streaming via Wi-Fi</string>
     <string name="notif_dictating">Dictating to Handy…</string>
+    <string name="notif_finishing">Finishing dictation…</string>
     <string name="notif_muted">Microphone Muted</string>
     <string name="notif_searching">Searching for Handy PC…</string>
     <string name="notif_subtitle_waiting">Waiting for Handy on USB or Wi-Fi</string>

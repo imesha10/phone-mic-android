@@ -30,6 +30,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
+import com.phonemic.handy.audio.WhisperConfig
 import com.phonemic.handy.databinding.ActivityMainBinding
 import com.phonemic.handy.net.TransportManager
 import com.phonemic.handy.prefs.AppPrefs
@@ -41,6 +42,7 @@ import com.phonemic.handy.ui.SettingsBottomSheet
 import com.phonemic.handy.ui.ThemePalette
 import com.phonemic.handy.ui.ThemePalettes
 import com.phonemic.handy.ui.WaveformMode
+import com.phonemic.handy.ui.WhisperSettingsBottomSheet
 import com.phonemic.handy.update.UpdateChecker
 import com.phonemic.handy.usb.UsbSetupBannerState
 import com.phonemic.handy.usb.UsbSetupHelper
@@ -49,7 +51,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
+class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSettingsBottomSheet.Host {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPrefs
@@ -205,7 +207,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
             }
         }
 
-        // Main-screen Whisper Mode toggle button (live DSP boost, works connected or idle).
+        // Main-screen Whisper Mode toggle button (tap toggles DSP; long-press opens Whisper Lab).
         binding.btnWhisperToggle.setOnClickListener { view ->
             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             if (MicStreamService.uiState.value.isActive) {
@@ -214,6 +216,11 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                 prefs.whisperMode = !prefs.whisperMode
                 renderStudio(MicStreamService.uiState.value)
             }
+        }
+        binding.btnWhisperToggle.setOnLongClickListener { view ->
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            openWhisperLabSheet()
+            true
         }
 
         // Bigger 114 dp Hero Dictate Orb: Tap-to-Toggle or Hold-to-Talk.
@@ -342,17 +349,26 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (isActive) {
                     val state = MicStreamService.uiState.value
-                    if (state.isDictating && state.dictationStartedElapsedMs > 0L) {
-                        val elapsedSec = ((SystemClock.elapsedRealtime() - state.dictationStartedElapsedMs) / 1000L)
-                            .coerceAtLeast(0L)
-                        val mins = elapsedSec / 60L
-                        val secs = elapsedSec % 60L
-                        binding.tvStudioTimer.text = String.format(Locale.US, "%d:%02d", mins, secs)
-                        binding.tvStudioTimer.visibility = View.VISIBLE
-                    } else {
-                        binding.tvStudioTimer.visibility = View.GONE
+                    when {
+                        state.isFinishing && state.finishingEndsElapsedMs > 0L -> {
+                            val remainMs = (state.finishingEndsElapsedMs - SystemClock.elapsedRealtime())
+                                .coerceAtLeast(0L)
+                            binding.tvStudioTimer.text = String.format(Locale.US, "%.1fs", remainMs / 1000f)
+                            binding.tvStudioTimer.visibility = View.VISIBLE
+                        }
+                        state.isDictating && state.dictationStartedElapsedMs > 0L -> {
+                            val elapsedSec = ((SystemClock.elapsedRealtime() - state.dictationStartedElapsedMs) / 1000L)
+                                .coerceAtLeast(0L)
+                            val mins = elapsedSec / 60L
+                            val secs = elapsedSec % 60L
+                            binding.tvStudioTimer.text = String.format(Locale.US, "%d:%02d", mins, secs)
+                            binding.tvStudioTimer.visibility = View.VISIBLE
+                        }
+                        else -> {
+                            binding.tvStudioTimer.visibility = View.GONE
+                        }
                     }
-                    delay(200L)
+                    delay(100L)
                 }
             }
         }
@@ -492,15 +508,20 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
             else -> ""
         }
         val pcName = state.hostName.ifBlank { "Handy PC" }
+        val gainDbInt = prefs.whisperConfig.gainDb.toInt()
 
         when (waveformMode) {
             WaveformMode.ACTIVE -> {
                 binding.viewRecordingDot.visibility = View.VISIBLE
                 binding.tvStudioState.setText(
-                    if (whisperOn) R.string.studio_state_whispering else R.string.studio_state_listening
+                    when {
+                        state.isFinishing -> R.string.studio_state_finishing
+                        whisperOn -> R.string.studio_state_whispering
+                        else -> R.string.studio_state_listening
+                    }
                 )
                 binding.tvStudioSubtitle.text = if (whisperOn) {
-                    getString(R.string.studio_sub_connected_whisper, pcName)
+                    getString(R.string.studio_sub_connected_whisper, pcName, gainDbInt)
                 } else {
                     getString(R.string.studio_sub_connected, pcName, transportText)
                 }
@@ -509,7 +530,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                 binding.viewRecordingDot.visibility = View.GONE
                 binding.tvStudioState.setText(R.string.studio_state_ready)
                 binding.tvStudioSubtitle.text = if (whisperOn) {
-                    getString(R.string.studio_sub_connected_whisper, pcName)
+                    getString(R.string.studio_sub_connected_whisper, pcName, gainDbInt)
                 } else {
                     getString(R.string.studio_sub_connected, pcName, transportText)
                 }
@@ -587,10 +608,12 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
                 binding.ivHeroIcon.setImageResource(iconRes)
                 binding.ivHeroIcon.setColorFilter(palette.orbIconColor)
                 binding.tvOrbHint.setText(
-                    if (prefs.dictationMode == DictationMode.HOLD_TO_TALK) {
-                        R.string.orb_hint_hold_active
-                    } else {
-                        R.string.orb_hint_tap_active
+                    when {
+                        state.isFinishing && prefs.dictationMode == DictationMode.HOLD_TO_TALK ->
+                            R.string.orb_hint_finishing_hold
+                        state.isFinishing -> R.string.orb_hint_finishing_tap
+                        prefs.dictationMode == DictationMode.HOLD_TO_TALK -> R.string.orb_hint_hold_active
+                        else -> R.string.orb_hint_tap_active
                     }
                 )
             }
@@ -746,7 +769,12 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
         SettingsBottomSheet().show(supportFragmentManager, SettingsBottomSheet.TAG)
     }
 
-    // --- SettingsBottomSheet.Host ---
+    private fun openWhisperLabSheet() {
+        if (supportFragmentManager.findFragmentByTag(WhisperSettingsBottomSheet.TAG) != null) return
+        WhisperSettingsBottomSheet().show(supportFragmentManager, WhisperSettingsBottomSheet.TAG)
+    }
+
+    // --- SettingsBottomSheet.Host & WhisperSettingsBottomSheet.Host ---
 
     override fun onThemePaletteChanged(palette: ThemePalette) {
         applyThemePalette(palette)
@@ -755,6 +783,34 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
     override fun onDictationModeChanged(mode: DictationMode) {
         val state = MicStreamService.uiState.value
         renderHeroOrb(state, effectiveWhisperMode(state))
+    }
+
+    override fun onWhisperModeToggledFromSettings(enabled: Boolean) {
+        applyWhisperModeToggle(enabled)
+    }
+
+    override fun onOpenWhisperLabRequested() {
+        openWhisperLabSheet()
+    }
+
+    override fun onWhisperModeToggledFromLab(enabled: Boolean) {
+        applyWhisperModeToggle(enabled)
+    }
+
+    override fun onWhisperConfigUpdatedFromLab(config: WhisperConfig) {
+        renderStudio(MicStreamService.uiState.value)
+    }
+
+    private fun applyWhisperModeToggle(enabled: Boolean) {
+        if (MicStreamService.uiState.value.isActive) {
+            val intent = Intent(this, MicStreamService::class.java)
+                .setAction(MicStreamService.ACTION_SET_WHISPER)
+                .putExtra(MicStreamService.EXTRA_WHISPER_ENABLED, enabled)
+            startService(intent)
+        } else {
+            prefs.whisperMode = enabled
+            renderStudio(MicStreamService.uiState.value)
+        }
     }
 
     override fun onConnectToggleRequested() {

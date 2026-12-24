@@ -24,7 +24,10 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 import com.phonemic.handy.BuildConfig
 import com.phonemic.handy.R
+import com.phonemic.handy.audio.WhisperPreset
 import com.phonemic.handy.databinding.BottomSheetSettingsBinding
+import java.util.Locale
+import kotlin.math.roundToInt
 import com.phonemic.handy.net.TransportManager
 import com.phonemic.handy.prefs.AppPrefs
 import com.phonemic.handy.prefs.AudioSourceOption
@@ -40,6 +43,8 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
     interface Host {
         fun onThemePaletteChanged(palette: ThemePalette)
         fun onDictationModeChanged(mode: DictationMode)
+        fun onWhisperModeToggledFromSettings(enabled: Boolean)
+        fun onOpenWhisperLabRequested()
         fun onConnectToggleRequested()
         fun onAudioSourceUpdated()
         fun onKeepScreenAwakeChanged(enabled: Boolean)
@@ -93,6 +98,30 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             prefs.dictationMode = mode
             updateModeDesc(mode)
             host?.onDictationModeChanged(mode)
+        }
+
+        // 2b. End-of-Recording Stop Delay slider (0.00 s .. 3.00 s in exact 0.25 s steps).
+        val initialDelaySec = ((prefs.stopDelayMs / 250f).roundToInt() * 0.25f).coerceIn(0f, 3.0f)
+        binding.sliderSheetStopDelay.value = initialDelaySec
+        updateStopDelayLabel(initialDelaySec)
+        binding.sliderSheetStopDelay.addOnChangeListener { _, value, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            val ms = (value * 1000f).roundToInt().coerceIn(0, AppPrefs.MAX_STOP_DELAY_MS)
+            prefs.stopDelayMs = ms
+            updateStopDelayLabel(value)
+        }
+
+        // 2c. Whisper Mode subsection card + live switch + Lab button.
+        val activeUi = MicStreamService.uiState.value
+        val whisperEnabled = if (activeUi.isActive) activeUi.whisperMode else prefs.whisperMode
+        binding.switchSheetWhisper.isChecked = whisperEnabled
+        binding.switchSheetWhisper.setOnCheckedChangeListener { _, isChecked ->
+            host?.onWhisperModeToggledFromSettings(isChecked)
+        }
+        refreshWhisperSummary()
+        binding.btnSheetOpenWhisperLab.setOnClickListener {
+            dismiss()
+            host?.onOpenWhisperLabRequested()
         }
 
         // 3. Connection controls.
@@ -186,9 +215,33 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
                     } else {
                         getString(R.string.action_connect)
                     }
+                    if (state.isActive && binding.switchSheetWhisper.isChecked != state.whisperMode) {
+                        binding.switchSheetWhisper.isChecked = state.whisperMode
+                    }
                 }
             }
         }
+    }
+
+    private fun updateStopDelayLabel(seconds: Float) {
+        binding.tvSheetStopDelayVal.text = if (seconds <= 0.05f) {
+            getString(R.string.stop_delay_off)
+        } else {
+            String.format(Locale.US, "%.2f s", seconds)
+        }
+    }
+
+    private fun refreshWhisperSummary() {
+        val cfg = prefs.whisperConfig
+        val presetName = WhisperPreset.byId(cfg.presetId)?.label ?: getString(R.string.whisper_preset_custom)
+        binding.tvSheetWhisperSummary.text = String.format(
+            Locale.US,
+            "%s · +%.0f dB · HPF %.0f Hz · Gate %.0f dB",
+            presetName,
+            cfg.gainDb,
+            cfg.highPassHz,
+            cfg.noiseGateDb
+        )
     }
 
     private fun buildThemeSwatchGrid(host: Host?) {
@@ -302,6 +355,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
     override fun onResume() {
         super.onResume()
         refreshUsbCard()
+        refreshWhisperSummary()
     }
 
     private fun refreshUsbCard() {

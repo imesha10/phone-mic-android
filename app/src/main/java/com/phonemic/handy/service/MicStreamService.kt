@@ -11,7 +11,9 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -22,6 +24,8 @@ import com.phonemic.handy.PhoneMicApp
 import com.phonemic.handy.R
 import com.phonemic.handy.audio.AudioCaptureEngine
 import com.phonemic.handy.audio.AudioMeterFrame
+import com.phonemic.handy.audio.WhisperConfig
+import com.phonemic.handy.audio.WhisperTelemetry
 import com.phonemic.handy.net.ConnectionSnapshot
 import com.phonemic.handy.net.ConnectionTransport
 import com.phonemic.handy.net.TransportManager
@@ -32,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ServiceConnectionStatus {
     DISCONNECTED,
@@ -46,6 +51,8 @@ data class ServiceUiState(
     val deviceName: String = "",
     val isMuted: Boolean = false,
     val isDictating: Boolean = false,
+    val isFinishing: Boolean = false,
+    val finishingEndsElapsedMs: Long = 0L,
     val whisperMode: Boolean = false,
     val dictationStartedElapsedMs: Long = 0L,
     val errorMessage: String? = null
@@ -62,6 +69,9 @@ class MicStreamService : Service() {
     private lateinit var prefs: AppPrefs
     private lateinit var transportManager: TransportManager
     private lateinit var audioEngine: AudioCaptureEngine
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stopGeneration = AtomicLong(0L)
+    private var pendingStopRunnable: Runnable? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -90,25 +100,33 @@ class MicStreamService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         prefs = AppPrefs(this)
         val deviceName = TransportManager.resolveFriendlyDeviceName(this)
         val initialWhisper = prefs.whisperMode
+        val initialConfig = prefs.whisperConfig
         _uiState.update { it.copy(deviceName = deviceName, whisperMode = initialWhisper) }
 
         audioEngine = AudioCaptureEngine(
-            onAudioFrame = { bytes, length, meter ->
+            onAudioFrame = { bytes, length, meter, telemetry ->
                 if (!isMuted) {
                     transportManager.sendAudioPcm(bytes, length)
                     _audioMeter.value = meter
+                    if (telemetry.seq > 0L) {
+                        _whisperTelemetry.value = telemetry
+                    }
                 }
             },
             onError = { message ->
                 Log.e(TAG, "Audio capture error: $message")
                 _audioMeter.value = AudioMeterFrame.SILENT
+                _whisperTelemetry.value = WhisperTelemetry.IDLE
                 _uiState.update { it.copy(errorMessage = message) }
             }
         ).apply {
+            setWhisperConfig(initialConfig)
             setWhisperMode(initialWhisper)
+            setTelemetryAlwaysEnabled(labTelemetryRequested)
         }
 
         transportManager = TransportManager(
@@ -138,62 +156,23 @@ class MicStreamService : Service() {
                 }
             }
             ACTION_TOGGLE_WHISPER -> {
-                val nextWhisper = !prefs.whisperMode
-                prefs.whisperMode = nextWhisper
-                audioEngine.setWhisperMode(nextWhisper)
-                _uiState.update { it.copy(whisperMode = nextWhisper) }
-                // If user selected VOICE_COMMUNICATION, restart AudioRecord so Whisper Mode bypasses its noise gate.
-                if (isRunning && !isMuted && _uiState.value.isConnected &&
-                    prefs.audioSource == AudioSourceOption.VOICE_COMMUNICATION
-                ) {
-                    audioEngine.stop()
-                    audioEngine.start(prefs.audioSource)
-                }
-                if (isRunning) {
-                    updateNotification()
-                }
+                setWhisperEnabled(!prefs.whisperMode)
+            }
+            ACTION_SET_WHISPER -> {
+                val enabled = intent.getBooleanExtra(EXTRA_WHISPER_ENABLED, prefs.whisperMode)
+                setWhisperEnabled(enabled)
             }
             ACTION_TRIGGER_TOGGLE -> {
-                if (isRunning && _uiState.value.isConnected) {
-                    if (isMuted) {
-                        setMuted(false)
-                    }
-                    val nowDictating = !_uiState.value.isDictating
-                    _uiState.update {
-                        it.copy(
-                            isDictating = nowDictating,
-                            dictationStartedElapsedMs = if (nowDictating) SystemClock.elapsedRealtime() else 0L
-                        )
-                    }
-                    sendControlAsync(Protocol.CMD_TRIGGER_TOGGLE)
-                    updateNotification()
-                }
+                handleTriggerToggle()
             }
             ACTION_TRIGGER_START -> {
-                if (isRunning && _uiState.value.isConnected) {
-                    if (isMuted) {
-                        setMuted(false)
-                    }
-                    _uiState.update {
-                        it.copy(
-                            isDictating = true,
-                            dictationStartedElapsedMs = SystemClock.elapsedRealtime()
-                        )
-                    }
-                    sendControlAsync(Protocol.CMD_TRIGGER_START)
-                    updateNotification()
-                }
+                handleTriggerStart()
             }
             ACTION_TRIGGER_STOP -> {
-                if (isRunning && _uiState.value.isConnected) {
-                    _uiState.update {
-                        it.copy(isDictating = false, dictationStartedElapsedMs = 0L)
-                    }
-                    sendControlAsync(Protocol.CMD_TRIGGER_STOP)
-                    updateNotification()
-                }
+                handleTriggerStop()
             }
             ACTION_SETTINGS_UPDATED -> {
+                audioEngine.setWhisperConfig(prefs.whisperConfig)
                 if (isRunning && !isMuted && _uiState.value.isConnected) {
                     audioEngine.stop()
                     audioEngine.start(prefs.audioSource)
@@ -207,6 +186,147 @@ class MicStreamService : Service() {
         return START_STICKY
     }
 
+    private fun setWhisperEnabled(enabled: Boolean) {
+        prefs.whisperMode = enabled
+        audioEngine.setWhisperConfig(prefs.whisperConfig)
+        audioEngine.setWhisperMode(enabled)
+        _uiState.update { it.copy(whisperMode = enabled) }
+        // If user selected VOICE_COMMUNICATION, restart AudioRecord so Whisper Mode can bypass its noise gate.
+        if (isRunning && !isMuted && _uiState.value.isConnected &&
+            prefs.audioSource == AudioSourceOption.VOICE_COMMUNICATION
+        ) {
+            audioEngine.stop()
+            audioEngine.start(prefs.audioSource)
+        }
+        if (isRunning) {
+            updateNotification()
+        }
+    }
+
+    private fun handleTriggerToggle() {
+        if (!isRunning || !_uiState.value.isConnected) return
+        if (isMuted) {
+            setMuted(false)
+        }
+        val state = _uiState.value
+        when {
+            !state.isDictating -> {
+                // Start fresh dictation immediately.
+                cancelPendingStop()
+                _uiState.update {
+                    it.copy(
+                        isDictating = true,
+                        isFinishing = false,
+                        finishingEndsElapsedMs = 0L,
+                        dictationStartedElapsedMs = SystemClock.elapsedRealtime()
+                    )
+                }
+                sendControlAsync(Protocol.CMD_TRIGGER_TOGGLE)
+                updateNotification()
+            }
+            state.isFinishing -> {
+                // Second tap during tail countdown: finish immediately right now.
+                cancelPendingStop()
+                finishDictationNow(Protocol.CMD_TRIGGER_TOGGLE)
+            }
+            else -> {
+                // First tap to stop: honor customizable end-of-recording delay so final syllables aren't clipped.
+                scheduleStopWithDelay(Protocol.CMD_TRIGGER_TOGGLE)
+            }
+        }
+    }
+
+    private fun handleTriggerStart() {
+        if (!isRunning || !_uiState.value.isConnected) return
+        if (isMuted) {
+            setMuted(false)
+        }
+        val state = _uiState.value
+        if (state.isDictating && state.isFinishing) {
+            // User re-pressed Hold-to-Talk during the tail countdown -> seamlessly continue the same take!
+            cancelPendingStop()
+            _uiState.update {
+                it.copy(isFinishing = false, finishingEndsElapsedMs = 0L)
+            }
+            updateNotification()
+            return
+        }
+        cancelPendingStop()
+        _uiState.update {
+            it.copy(
+                isDictating = true,
+                isFinishing = false,
+                finishingEndsElapsedMs = 0L,
+                dictationStartedElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
+        sendControlAsync(Protocol.CMD_TRIGGER_START)
+        updateNotification()
+    }
+
+    private fun handleTriggerStop() {
+        if (!isRunning || !_uiState.value.isConnected) return
+        if (!_uiState.value.isDictating) return
+        scheduleStopWithDelay(Protocol.CMD_TRIGGER_STOP)
+    }
+
+    private fun scheduleStopWithDelay(stopCmd: String) {
+        val delayMs = prefs.stopDelayMs.toLong().coerceIn(0L, AppPrefs.MAX_STOP_DELAY_MS.toLong())
+        if (delayMs <= 0L) {
+            cancelPendingStop()
+            finishDictationNow(stopCmd)
+            return
+        }
+
+        val gen = stopGeneration.incrementAndGet()
+        pendingStopRunnable?.let { mainHandler.removeCallbacks(it) }
+
+        val endsAt = SystemClock.elapsedRealtime() + delayMs
+        _uiState.update {
+            it.copy(isFinishing = true, finishingEndsElapsedMs = endsAt)
+        }
+        updateNotification()
+
+        val task = Runnable {
+            if (stopGeneration.get() == gen && isRunning && _uiState.value.isConnected && _uiState.value.isDictating) {
+                finishDictationNow(stopCmd)
+            }
+        }
+        pendingStopRunnable = task
+        mainHandler.postDelayed(task, delayMs)
+    }
+
+    private fun finishDictationNow(stopCmd: String) {
+        _uiState.update {
+            it.copy(
+                isDictating = false,
+                isFinishing = false,
+                finishingEndsElapsedMs = 0L,
+                dictationStartedElapsedMs = 0L
+            )
+        }
+        sendControlAsync(stopCmd)
+        updateNotification()
+    }
+
+    private fun cancelPendingStop() {
+        stopGeneration.incrementAndGet()
+        pendingStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingStopRunnable = null
+    }
+
+    private fun applyLiveWhisperConfig(config: WhisperConfig) {
+        if (::audioEngine.isInitialized) {
+            audioEngine.setWhisperConfig(config)
+        }
+    }
+
+    private fun applyLabTelemetryFlag(enabled: Boolean) {
+        if (::audioEngine.isInitialized) {
+            audioEngine.setTelemetryAlwaysEnabled(enabled)
+        }
+    }
+
     private fun startForegroundCompliant(notification: Notification) {
         ServiceCompat.startForeground(
             this,
@@ -218,6 +338,7 @@ class MicStreamService : Service() {
 
     private fun startStreaming() {
         val currentWhisper = prefs.whisperMode
+        audioEngine.setWhisperConfig(prefs.whisperConfig)
         audioEngine.setWhisperMode(currentWhisper)
         if (isRunning) {
             _uiState.update { it.copy(whisperMode = currentWhisper) }
@@ -226,14 +347,18 @@ class MicStreamService : Service() {
         }
         isRunning = true
         isMuted = false
+        cancelPendingStop()
         acquireLocks()
         _audioMeter.value = AudioMeterFrame.SILENT
+        _whisperTelemetry.value = WhisperTelemetry.IDLE
         _uiState.update {
             it.copy(
                 status = ServiceConnectionStatus.SEARCHING,
                 hostName = "",
                 isMuted = false,
                 isDictating = false,
+                isFinishing = false,
+                finishingEndsElapsedMs = 0L,
                 whisperMode = currentWhisper,
                 dictationStartedElapsedMs = 0L,
                 errorMessage = null
@@ -256,6 +381,8 @@ class MicStreamService : Service() {
 
         if (snapshot.connected) {
             prefs.hasCompletedSetup = true
+        } else {
+            cancelPendingStop()
         }
 
         _uiState.update {
@@ -263,6 +390,8 @@ class MicStreamService : Service() {
                 status = nextStatus,
                 hostName = snapshot.hostName,
                 isDictating = if (snapshot.connected) it.isDictating else false,
+                isFinishing = if (snapshot.connected) it.isFinishing else false,
+                finishingEndsElapsedMs = if (snapshot.connected) it.finishingEndsElapsedMs else 0L,
                 dictationStartedElapsedMs = if (snapshot.connected) it.dictationStartedElapsedMs else 0L,
                 errorMessage = snapshot.errorMessage
             )
@@ -274,6 +403,7 @@ class MicStreamService : Service() {
             }
         } else {
             _audioMeter.value = AudioMeterFrame.SILENT
+            _whisperTelemetry.value = WhisperTelemetry.IDLE
             if (audioEngine.isCapturing) {
                 audioEngine.stop()
             }
@@ -285,8 +415,10 @@ class MicStreamService : Service() {
     private fun setMuted(muted: Boolean) {
         isMuted = muted
         if (muted) {
+            cancelPendingStop()
             audioEngine.stop()
             _audioMeter.value = AudioMeterFrame.SILENT
+            _whisperTelemetry.value = WhisperTelemetry.IDLE
             sendControlAsync(Protocol.CMD_MUTE)
         } else {
             sendControlAsync(Protocol.CMD_UNMUTE)
@@ -298,6 +430,8 @@ class MicStreamService : Service() {
             it.copy(
                 isMuted = muted,
                 isDictating = if (muted) false else it.isDictating,
+                isFinishing = if (muted) false else it.isFinishing,
+                finishingEndsElapsedMs = if (muted) 0L else it.finishingEndsElapsedMs,
                 dictationStartedElapsedMs = if (muted) 0L else it.dictationStartedElapsedMs
             )
         }
@@ -313,16 +447,20 @@ class MicStreamService : Service() {
     private fun stopStreamingAndSelf() {
         isRunning = false
         isMuted = false
+        cancelPendingStop()
         audioEngine.stop()
         transportManager.stop()
         releaseLocks()
         _audioMeter.value = AudioMeterFrame.SILENT
+        _whisperTelemetry.value = WhisperTelemetry.IDLE
         _uiState.update {
             it.copy(
                 status = ServiceConnectionStatus.DISCONNECTED,
                 hostName = "",
                 isMuted = false,
                 isDictating = false,
+                isFinishing = false,
+                finishingEndsElapsedMs = 0L,
                 dictationStartedElapsedMs = 0L,
                 errorMessage = null
             )
@@ -357,6 +495,7 @@ class MicStreamService : Service() {
 
         val baseTitle = when {
             state.isMuted && state.isConnected -> getString(R.string.notif_muted)
+            state.isFinishing && state.isConnected -> getString(R.string.notif_finishing)
             state.isDictating && state.isConnected -> getString(R.string.notif_dictating)
             state.status == ServiceConnectionStatus.CONNECTED_USB -> getString(R.string.notif_streaming_usb)
             state.status == ServiceConnectionStatus.CONNECTED_WIFI -> getString(R.string.notif_streaming_wifi)
@@ -464,7 +603,11 @@ class MicStreamService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         isRunning = false
+        cancelPendingStop()
         audioEngine.stop()
         transportManager.stop()
         releaseLocks()
@@ -476,12 +619,15 @@ class MicStreamService : Service() {
             usbReceiverRegistered = false
         }
         _audioMeter.value = AudioMeterFrame.SILENT
+        _whisperTelemetry.value = WhisperTelemetry.IDLE
         _uiState.update {
             it.copy(
                 status = ServiceConnectionStatus.DISCONNECTED,
                 hostName = "",
                 isMuted = false,
                 isDictating = false,
+                isFinishing = false,
+                finishingEndsElapsedMs = 0L,
                 dictationStartedElapsedMs = 0L
             )
         }
@@ -499,15 +645,36 @@ class MicStreamService : Service() {
         const val ACTION_DISCONNECT = "com.phonemic.handy.action.DISCONNECT"
         const val ACTION_TOGGLE_MUTE = "com.phonemic.handy.action.TOGGLE_MUTE"
         const val ACTION_TOGGLE_WHISPER = "com.phonemic.handy.action.TOGGLE_WHISPER"
+        const val ACTION_SET_WHISPER = "com.phonemic.handy.action.SET_WHISPER"
+        const val EXTRA_WHISPER_ENABLED = "extra_whisper_enabled"
         const val ACTION_TRIGGER_TOGGLE = "com.phonemic.handy.action.TRIGGER_TOGGLE"
         const val ACTION_TRIGGER_START = "com.phonemic.handy.action.TRIGGER_START"
         const val ACTION_TRIGGER_STOP = "com.phonemic.handy.action.TRIGGER_STOP"
         const val ACTION_SETTINGS_UPDATED = "com.phonemic.handy.action.SETTINGS_UPDATED"
+
+        @Volatile
+        private var activeInstance: MicStreamService? = null
+        @Volatile
+        private var labTelemetryRequested: Boolean = false
 
         private val _uiState = MutableStateFlow(ServiceUiState())
         val uiState: StateFlow<ServiceUiState> = _uiState.asStateFlow()
 
         private val _audioMeter = MutableStateFlow(AudioMeterFrame.SILENT)
         val audioMeter: StateFlow<AudioMeterFrame> = _audioMeter.asStateFlow()
+
+        private val _whisperTelemetry = MutableStateFlow(WhisperTelemetry.IDLE)
+        val whisperTelemetry: StateFlow<WhisperTelemetry> = _whisperTelemetry.asStateFlow()
+
+        /** Hot-updates live Whisper DSP parameters with zero audio glitch or reconnect. */
+        fun updateLiveWhisperConfig(config: WhisperConfig) {
+            activeInstance?.applyLiveWhisperConfig(config)
+        }
+
+        /** Enables/disables continuous pre-vs-post DSP telemetry for the Whisper Lab test waveform. */
+        fun setLabTelemetryActive(enabled: Boolean) {
+            labTelemetryRequested = enabled
+            activeInstance?.applyLabTelemetryFlag(enabled)
+        }
     }
 }
