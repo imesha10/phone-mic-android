@@ -64,6 +64,23 @@ class VoiceWaveformView @JvmOverloads constructor(
     private val ribbonFillPath = Path()
     private val ribbonTopPath = Path()
     private val ribbonBottomPath = Path()
+    // Pre-allocated ribbon geometry buffers (zero per-frame heap allocations).
+    private val topPointsX = FloatArray(RIBBON_STEPS + 1)
+    private val topPointsY = FloatArray(RIBBON_STEPS + 1)
+    private val botPointsY = FloatArray(RIBBON_STEPS + 1)
+
+    // Shader caches to avoid recreating LinearGradient objects every frame.
+    private var cachedRibbonW = 0f
+    private var cachedRibbonC1 = 0
+    private var cachedRibbonC2 = 0
+    private var cachedRibbonC3 = 0
+    private var cachedAxisW = 0f
+    private var cachedAxisColor = 0
+    private var cachedBarW = 0f
+    private var cachedBarC1 = 0
+    private var cachedBarC2 = 0
+    private var cachedBarC3 = 0
+    private var windowVisible = true
 
     private var mode: WaveformMode = WaveformMode.DISCONNECTED
     private var targetLevel: Float = 0f
@@ -127,7 +144,19 @@ class VoiceWaveformView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE) {
+        if (visibility == VISIBLE && windowVisible) {
+            lastFrameTimeMs = SystemClock.uptimeMillis()
+            ensureAnimating()
+        } else {
+            animating = false
+            removeCallbacks(frameRunnable)
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == VISIBLE)
+        if (windowVisible && this.visibility == VISIBLE) {
             lastFrameTimeMs = SystemClock.uptimeMillis()
             ensureAnimating()
         } else {
@@ -137,11 +166,22 @@ class VoiceWaveformView @JvmOverloads constructor(
     }
 
     private fun ensureAnimating() {
-        if (!animating && isAttachedToWindow && visibility == VISIBLE) {
+        if (!animating && isAttachedToWindow && windowVisible && visibility == VISIBLE) {
             animating = true
             lastFrameTimeMs = SystemClock.uptimeMillis()
             postInvalidateOnAnimation()
         }
+    }
+
+    private fun isIdleSettled(): Boolean {
+        if (mode != WaveformMode.DISCONNECTED && mode != WaveformMode.MUTED) return false
+        return activeBlend < 0.004f && connectedBlend < 0.004f && smoothLevel < 0.004f
+    }
+
+    private fun targetFrameDelayMs(): Long = when (mode) {
+        WaveformMode.ACTIVE -> 16L     // Smooth 60 fps while dictating (halves 120 Hz GPU burn)
+        WaveformMode.READY, WaveformMode.SEARCHING -> 33L // Gentle 30 fps standby
+        WaveformMode.MUTED, WaveformMode.DISCONNECTED -> 33L
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -152,7 +192,7 @@ class VoiceWaveformView @JvmOverloads constructor(
         if (w <= 0f || h <= 0f) return
 
         val now = SystemClock.uptimeMillis()
-        val dt = ((now - lastFrameTimeMs).coerceIn(1L, 50L)) / 1000f
+        val dt = ((now - lastFrameTimeMs).coerceIn(1L, 64L)) / 1000f
         lastFrameTimeMs = now
 
         stepPhysics(dt)
@@ -166,7 +206,12 @@ class VoiceWaveformView @JvmOverloads constructor(
         drawSpectrumNeedlesAndPeaks(canvas, w, h, cy)
 
         if (animating) {
-            postOnAnimation(frameRunnable)
+            if (isIdleSettled()) {
+                // Stop scheduling frames completely when idle & settled (0 fps GPU drain).
+                animating = false
+            } else {
+                postDelayed(frameRunnable, targetFrameDelayMs())
+            }
         }
     }
 
@@ -292,25 +337,31 @@ class VoiceWaveformView @JvmOverloads constructor(
         val cMid = currentMidColor()
         val cEnd = currentEndColor()
 
-        val shader = LinearGradient(
-            horizMargin,
-            cy,
-            endX,
-            cy,
-            intArrayOf(
-                ColorUtils.setAlphaComponent(cStart, 0),
-                cStart,
-                cMid,
-                cEnd,
-                ColorUtils.setAlphaComponent(cEnd, 0)
-            ),
-            floatArrayOf(0f, 0.15f, 0.5f, 0.85f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        ribbonFillPaint.shader = shader
-        ribbonStrokePaint.shader = shader
+        if (cachedRibbonW != w || cachedRibbonC1 != cStart || cachedRibbonC2 != cMid || cachedRibbonC3 != cEnd) {
+            cachedRibbonW = w
+            cachedRibbonC1 = cStart
+            cachedRibbonC2 = cMid
+            cachedRibbonC3 = cEnd
+            val shader = LinearGradient(
+                horizMargin,
+                cy,
+                endX,
+                cy,
+                intArrayOf(
+                    ColorUtils.setAlphaComponent(cStart, 0),
+                    cStart,
+                    cMid,
+                    cEnd,
+                    ColorUtils.setAlphaComponent(cEnd, 0)
+                ),
+                floatArrayOf(0f, 0.15f, 0.5f, 0.85f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            ribbonFillPaint.shader = shader
+            ribbonStrokePaint.shader = shader
+        }
 
-        val steps = 72
+        val steps = RIBBON_STEPS
         for (layer in 0 until 3) {
             ribbonFillPath.reset()
             ribbonTopPath.reset()
@@ -323,10 +374,6 @@ class VoiceWaveformView @JvmOverloads constructor(
             }
             val freq = 1.6f + layer * 0.85f
             val shift = layer * 2.05f
-
-            val topPointsX = FloatArray(steps + 1)
-            val topPointsY = FloatArray(steps + 1)
-            val botPointsY = FloatArray(steps + 1)
 
             for (s in 0..steps) {
                 val t = s.toFloat() / steps
@@ -380,21 +427,25 @@ class VoiceWaveformView @JvmOverloads constructor(
         val margin = 20f * density
         val endX = (w - margin).coerceAtLeast(margin + 1f)
         val lineColor = ColorUtils.blendARGB(palette.textSecondary, currentMidColor(), 0.45f + activeBlend * 0.35f)
-        axisPaint.shader = LinearGradient(
-            margin,
-            cy,
-            endX,
-            cy,
-            intArrayOf(
-                Color.TRANSPARENT,
-                ColorUtils.setAlphaComponent(lineColor, 95),
-                ColorUtils.setAlphaComponent(lineColor, 150),
-                ColorUtils.setAlphaComponent(lineColor, 95),
-                Color.TRANSPARENT
-            ),
-            floatArrayOf(0f, 0.2f, 0.5f, 0.8f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        if (cachedAxisW != w || cachedAxisColor != lineColor) {
+            cachedAxisW = w
+            cachedAxisColor = lineColor
+            axisPaint.shader = LinearGradient(
+                margin,
+                cy,
+                endX,
+                cy,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    ColorUtils.setAlphaComponent(lineColor, 95),
+                    ColorUtils.setAlphaComponent(lineColor, 150),
+                    ColorUtils.setAlphaComponent(lineColor, 95),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.2f, 0.5f, 0.8f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
         canvas.drawLine(margin, cy, endX, cy, axisPaint)
     }
 
@@ -413,15 +464,21 @@ class VoiceWaveformView @JvmOverloads constructor(
         val cCenter = ColorUtils.blendARGB(idleTint, currentMidColor(), connectedBlend)
         val cRight = ColorUtils.blendARGB(idleTint, currentEndColor(), connectedBlend)
 
-        barPaint.shader = LinearGradient(
-            horizPad,
-            cy,
-            endX,
-            cy,
-            intArrayOf(cLeft, cCenter, cRight),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        if (cachedBarW != w || cachedBarC1 != cLeft || cachedBarC2 != cCenter || cachedBarC3 != cRight) {
+            cachedBarW = w
+            cachedBarC1 = cLeft
+            cachedBarC2 = cCenter
+            cachedBarC3 = cRight
+            barPaint.shader = LinearGradient(
+                horizPad,
+                cy,
+                endX,
+                cy,
+                intArrayOf(cLeft, cCenter, cRight),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
 
         val haloAlpha = ((0.14f + activeBlend * 0.24f) * (0.35f + smoothLevel * 0.65f) * 255f)
             .toInt()
@@ -475,5 +532,6 @@ class VoiceWaveformView @JvmOverloads constructor(
 
     companion object {
         private const val BAR_COUNT = 39
+        private const val RIBBON_STEPS = 72
     }
 }

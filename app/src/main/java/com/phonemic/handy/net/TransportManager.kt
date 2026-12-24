@@ -63,13 +63,14 @@ class TransportManager(
     private val outboundSpool = OutboundSpool()
 
     @Volatile
-    private var lastKnownWifiHost: String? = null
+    private var lastKnownWifiHost: String? = prefs.lastKnownPcIp.ifBlank { null }
     @Volatile
-    private var lastKnownWifiPort: Int = Protocol.DEFAULT_TCP_PORT
+    private var lastKnownWifiPort: Int = prefs.lastKnownPcPort
     @Volatile
     private var coordinatorThread: Thread? = null
     @Volatile
     private var disconnectLatch = CountDownLatch(1)
+    private var discoveryMissCount = 0
 
     val deviceName: String by lazy { resolveFriendlyDeviceName(context) }
 
@@ -111,6 +112,11 @@ class TransportManager(
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
+        discoveryMissCount = 0
+        if (lastKnownWifiHost.isNullOrBlank()) {
+            lastKnownWifiHost = prefs.lastKnownPcIp.ifBlank { null }
+            lastKnownWifiPort = prefs.lastKnownPcPort
+        }
         disconnectLatch = CountDownLatch(1)
         val thread = Thread({ runCoordinatorLoop() }, "phone-mic-transport")
         coordinatorThread = thread
@@ -234,6 +240,9 @@ class TransportManager(
                     is ConnectAttempt.Success -> {
                         lastKnownWifiHost = manualIp
                         lastKnownWifiPort = Protocol.DEFAULT_TCP_PORT
+                        prefs.lastKnownPcIp = manualIp
+                        prefs.lastKnownPcPort = Protocol.DEFAULT_TCP_PORT
+                        discoveryMissCount = 0
                         promoteConnection(manual.connection)
                         continue
                     }
@@ -249,11 +258,12 @@ class TransportManager(
                 }
             }
 
-            // 3. Fast failover to last known PC LAN IP before waiting on broadcast discovery.
+            // 3. Fast failover / instant return using persisted last-known PC LAN IP (~30 ms).
             val cachedHost = lastKnownWifiHost
             if (!cachedHost.isNullOrBlank()) {
                 when (val cached = attemptConnect(cachedHost, lastKnownWifiPort, ConnectionTransport.WIFI, FAST_WIFI_TIMEOUT_MS)) {
                     is ConnectAttempt.Success -> {
+                        discoveryMissCount = 0
                         promoteConnection(cached.connection)
                         continue
                     }
@@ -270,7 +280,7 @@ class TransportManager(
             }
             if (!running.get()) break
 
-            // 4. UDP LAN broadcast discovery (`55124`).
+            // 4. UDP LAN broadcast discovery (`55124`) with battery-friendly backoff if PC is off.
             val offer = discoverPcOverUdp()
             if (!running.get()) break
             if (offer != null) {
@@ -278,6 +288,9 @@ class TransportManager(
                     is ConnectAttempt.Success -> {
                         lastKnownWifiHost = offer.hostAddress
                         lastKnownWifiPort = offer.tcpPort
+                        prefs.lastKnownPcIp = offer.hostAddress
+                        prefs.lastKnownPcPort = offer.tcpPort
+                        discoveryMissCount = 0
                         promoteConnection(wifi.connection)
                         continue
                     }
@@ -289,6 +302,16 @@ class TransportManager(
                     ConnectAttempt.Failed -> {
                         sleepInterruptible(500)
                     }
+                }
+            } else {
+                discoveryMissCount++
+                val backoffMs = when {
+                    discoveryMissCount <= 6 -> 0L      // Fast discovery for first ~10 s
+                    discoveryMissCount <= 14 -> 1_500L // Step down to ~3 s cadence
+                    else -> 3_500L                     // Gentle ~5 s cadence while PC is asleep/off
+                }
+                if (backoffMs > 0L) {
+                    sleepInterruptible(backoffMs)
                 }
             }
         }

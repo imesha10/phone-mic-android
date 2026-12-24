@@ -134,6 +134,12 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             prefs.autoConnect = isChecked
         }
 
+        binding.switchSheetRunInBackground.isChecked = prefs.runInBackground
+        binding.switchSheetRunInBackground.setOnCheckedChangeListener { _, isChecked ->
+            prefs.runInBackground = isChecked
+            MicStreamService.refreshPowerPolicy()
+        }
+
         binding.switchSheetKeepAwake.isChecked = prefs.keepScreenAwake
         binding.switchSheetKeepAwake.setOnCheckedChangeListener { _, isChecked ->
             prefs.keepScreenAwake = isChecked

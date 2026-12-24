@@ -47,6 +47,7 @@ import com.phonemic.handy.update.UpdateChecker
 import com.phonemic.handy.usb.UsbSetupBannerState
 import com.phonemic.handy.usb.UsbSetupHelper
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -100,7 +101,12 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             prefs.hasCompletedSetup = true
         }
         updateVisibleScreen(MicStreamService.uiState.value)
+    }
 
+    override fun onStart() {
+        super.onStart()
+        MicStreamService.notifyAppForegrounded()
+        // Auto-reconnect seamlessly on app launch or when returning from background.
         if (prefs.hasCompletedSetup && prefs.autoConnect && !userDisconnectedThisSession) {
             if (hasMicPermission() && !MicStreamService.uiState.value.isActive) {
                 sendServiceAction(MicStreamService.ACTION_CONNECT)
@@ -111,6 +117,13 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     override fun onResume() {
         super.onResume()
         refreshSetupUsbBanner()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            MicStreamService.notifyAppBackgrounded()
+        }
     }
 
     private fun applySystemBarInsets() {
@@ -351,30 +364,37 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     }
 
     private fun startDictationTimerLoop() {
+        // Event-driven: 0 wakeups/sec while idle; ticks at 10 Hz only while actively dictating/finishing.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (isActive) {
-                    val state = MicStreamService.uiState.value
-                    when {
-                        state.isFinishing && state.finishingEndsElapsedMs > 0L -> {
-                            val remainMs = (state.finishingEndsElapsedMs - SystemClock.elapsedRealtime())
-                                .coerceAtLeast(0L)
-                            binding.tvStudioTimer.text = String.format(Locale.US, "%.1fs", remainMs / 1000f)
-                            binding.tvStudioTimer.visibility = View.VISIBLE
-                        }
-                        state.isDictating && state.dictationStartedElapsedMs > 0L -> {
-                            val elapsedSec = ((SystemClock.elapsedRealtime() - state.dictationStartedElapsedMs) / 1000L)
-                                .coerceAtLeast(0L)
-                            val mins = elapsedSec / 60L
-                            val secs = elapsedSec % 60L
-                            binding.tvStudioTimer.text = String.format(Locale.US, "%d:%02d", mins, secs)
-                            binding.tvStudioTimer.visibility = View.VISIBLE
-                        }
-                        else -> {
-                            binding.tvStudioTimer.visibility = View.GONE
-                        }
+                MicStreamService.uiState.collectLatest { state ->
+                    if (!state.isFinishing && !state.isDictating) {
+                        binding.tvStudioTimer.visibility = View.GONE
+                        return@collectLatest
                     }
-                    delay(100L)
+                    binding.tvStudioTimer.visibility = View.VISIBLE
+                    while (isActive) {
+                        val current = MicStreamService.uiState.value
+                        when {
+                            current.isFinishing && current.finishingEndsElapsedMs > 0L -> {
+                                val remainMs = (current.finishingEndsElapsedMs - SystemClock.elapsedRealtime())
+                                    .coerceAtLeast(0L)
+                                binding.tvStudioTimer.text = String.format(Locale.US, "%.1fs", remainMs / 1000f)
+                            }
+                            current.isDictating && current.dictationStartedElapsedMs > 0L -> {
+                                val elapsedSec = ((SystemClock.elapsedRealtime() - current.dictationStartedElapsedMs) / 1000L)
+                                    .coerceAtLeast(0L)
+                                val mins = elapsedSec / 60L
+                                val secs = elapsedSec % 60L
+                                binding.tvStudioTimer.text = String.format(Locale.US, "%d:%02d", mins, secs)
+                            }
+                            else -> {
+                                binding.tvStudioTimer.visibility = View.GONE
+                                return@collectLatest
+                            }
+                        }
+                        delay(100L)
+                    }
                 }
             }
         }

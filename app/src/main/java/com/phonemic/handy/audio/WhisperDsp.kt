@@ -229,6 +229,7 @@ class WhisperDspProcessor(private val sampleRateHz: Double = 48_000.0) {
     private val clarityShelf = BiquadFilter()
 
     private var appliedConfig: WhisperConfig? = null
+    private var eqBuf = DoubleArray(0)
     private var smoothedGainLin = 1.0
     private var smoothedGateLin = 1.0
     private var gateHoldFrames = 0
@@ -265,7 +266,9 @@ class WhisperDspProcessor(private val sampleRateHz: Double = 48_000.0) {
         ensureConfigured(config)
 
         val sampleCount = length / 2
-        val eqBuf = DoubleArray(sampleCount)
+        if (eqBuf.size < sampleCount) {
+            eqBuf = DoubleArray(sampleCount)
+        }
 
         var rawSumSq = 0.0
         var eqSumSq = 0.0

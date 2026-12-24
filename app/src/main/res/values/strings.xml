@@ -113,6 +113,7 @@
 
     <string name="settings_section_connection">Connection</string>
     <string name="settings_auto_connect">Auto-connect when app opens</string>
+    <string name="settings_run_in_background">Keep running in background when leaving app</string>
     <string name="settings_keep_awake">Keep screen awake while connected</string>
 
     <string name="usb_banner_title">USB Low-Latency Setup</string>

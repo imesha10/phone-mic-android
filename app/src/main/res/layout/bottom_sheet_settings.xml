@@ -260,6 +260,12 @@
                     android:text="@string/settings_auto_connect" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchSheetRunInBackground"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/settings_run_in_background" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchSheetKeepAwake"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

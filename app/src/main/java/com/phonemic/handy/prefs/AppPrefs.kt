@@ -69,6 +69,20 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_CONNECT, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CONNECT, value).apply()
 
+    /** Default false: disconnects & stops foreground service when leaving the app for 0% background drain. */
+    var runInBackground: Boolean
+        get() = prefs.getBoolean(KEY_RUN_IN_BACKGROUND, false)
+        set(value) = prefs.edit().putBoolean(KEY_RUN_IN_BACKGROUND, value).apply()
+
+    /** Cached last-connected LAN PC IP for instant (~30 ms) Wi-Fi reconnect on app return. */
+    var lastKnownPcIp: String
+        get() = prefs.getString(KEY_LAST_PC_IP, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_PC_IP, value.trim()).apply()
+
+    var lastKnownPcPort: Int
+        get() = prefs.getInt(KEY_LAST_PC_PORT, com.phonemic.handy.protocol.Protocol.DEFAULT_TCP_PORT)
+        set(value) = prefs.edit().putInt(KEY_LAST_PC_PORT, value).apply()
+
     var themeId: String
         get() = prefs.getString(KEY_THEME_ID, ThemePalettes.AURORA.id) ?: ThemePalettes.AURORA.id
         set(value) = prefs.edit().putString(KEY_THEME_ID, value).apply()
@@ -120,6 +134,9 @@ class AppPrefs(context: Context) {
         private const val KEY_DISMISSED_ADB_TIMEOUT_TIP = "dismissed_adb_timeout_tip"
         private const val KEY_HAS_COMPLETED_SETUP = "has_completed_setup"
         private const val KEY_AUTO_CONNECT = "auto_connect"
+        private const val KEY_RUN_IN_BACKGROUND = "run_in_background"
+        private const val KEY_LAST_PC_IP = "last_pc_ip"
+        private const val KEY_LAST_PC_PORT = "last_pc_port"
         private const val KEY_THEME_ID = "theme_id"
         private const val KEY_WHISPER_MODE = "whisper_mode"
         private const val KEY_WHISPER_PRESET = "whisper_preset"

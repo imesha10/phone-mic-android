@@ -35,6 +35,7 @@ class StudioBackdropView @JvmOverloads constructor(
     private var driftPhase = 0f
     private var lastFrameMs = 0L
     private var animating = false
+    private var windowVisible = true
 
     private val bgPaint = Paint()
     private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -76,7 +77,19 @@ class StudioBackdropView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE) {
+        if (visibility == VISIBLE && windowVisible) {
+            lastFrameMs = SystemClock.uptimeMillis()
+            ensureAnimating()
+        } else {
+            animating = false
+            removeCallbacks(tick)
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == VISIBLE)
+        if (windowVisible && this.visibility == VISIBLE) {
             lastFrameMs = SystemClock.uptimeMillis()
             ensureAnimating()
         } else {
@@ -86,7 +99,7 @@ class StudioBackdropView @JvmOverloads constructor(
     }
 
     private fun ensureAnimating() {
-        if (!animating && isAttachedToWindow && visibility == VISIBLE) {
+        if (!animating && isAttachedToWindow && windowVisible && visibility == VISIBLE) {
             animating = true
             lastFrameMs = SystemClock.uptimeMillis()
             postInvalidateOnAnimation()
@@ -100,7 +113,7 @@ class StudioBackdropView @JvmOverloads constructor(
         if (w <= 0f || h <= 0f) return
 
         val now = SystemClock.uptimeMillis()
-        val dt = ((now - lastFrameMs).coerceIn(1L, 64L)) / 1000f
+        val dt = ((now - lastFrameMs).coerceIn(1L, 120L)) / 1000f
         lastFrameMs = now
 
         val blend = (dt * 5.5f).coerceIn(0f, 1f)
@@ -171,7 +184,10 @@ class StudioBackdropView @JvmOverloads constructor(
         canvas.drawCircle(cx2, cy2, r2, orbPaint)
 
         if (animating) {
-            postOnAnimation(tick)
+            // Full-screen blurred nebula pools drift very slowly: 20 fps active / 10 fps standby
+            // looks visually identical while cutting full-screen GPU pixel fill by ~85%.
+            val delayMs = if (activeTarget > 0.5f || activeBlend > 0.04f) 50L else 100L
+            postDelayed(tick, delayMs)
         }
     }
 }

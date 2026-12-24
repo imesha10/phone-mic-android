@@ -75,6 +75,7 @@ class MicStreamService : Service() {
     private val stopGeneration = AtomicLong(0L)
     private var pendingStopRunnable: Runnable? = null
     private var offlineRecoveryRunnable: Runnable? = null
+    private var backgroundStopRunnable: Runnable? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -86,6 +87,8 @@ class MicStreamService : Service() {
     private var isRunning = false
     @Volatile
     private var pendingOfflineStop = false
+    @Volatile
+    private var stopWhenTakeFinishes = false
 
     private val usbAttachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -201,7 +204,58 @@ class MicStreamService : Service() {
             }
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiping the app out of Recents always stops everything cleanly (0% background drain).
+        Log.i(TAG, "Task removed; shutting down MicStreamService cleanly")
+        stopStreamingAndSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun onAppForegrounded() {
+        mainHandler.post {
+            backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
+            backgroundStopRunnable = null
+            stopWhenTakeFinishes = false
+        }
+    }
+
+    private fun onAppBackgrounded() {
+        if (!isRunning || prefs.runInBackground) return
+        mainHandler.post {
+            if (!isRunning || prefs.runInBackground) return@post
+            backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
+            val task = Runnable {
+                backgroundStopRunnable = null
+                if (!isRunning || prefs.runInBackground) return@Runnable
+                val state = _uiState.value
+                if (state.isDictating || state.isFinishing || pendingOfflineStop) {
+                    // Finish delivering the active take before stopping.
+                    stopWhenTakeFinishes = true
+                } else {
+                    Log.i(TAG, "App left foreground; disconnecting to save battery")
+                    stopStreamingAndSelf()
+                }
+            }
+            backgroundStopRunnable = task
+            mainHandler.postDelayed(task, BACKGROUND_GRACE_MS)
+        }
+    }
+
+    private fun maybeStopAfterBackgroundTake() {
+        if (!stopWhenTakeFinishes || prefs.runInBackground) return
+        val state = _uiState.value
+        if (!state.isDictating && !state.isFinishing && !pendingOfflineStop) {
+            stopWhenTakeFinishes = false
+            mainHandler.post {
+                if (isRunning && !prefs.runInBackground) {
+                    Log.i(TAG, "Active take finished in background; stopping MicStreamService")
+                    stopStreamingAndSelf()
+                }
+            }
+        }
     }
 
     private fun setWhisperEnabled(enabled: Boolean) {
@@ -246,6 +300,7 @@ class MicStreamService : Service() {
                 }
                 // Use idempotent trigger_start / trigger_stop so reconnect resync never flips parity.
                 transportManager.enqueueControl(Protocol.CMD_TRIGGER_START)
+                syncPowerLocks()
                 updateNotification()
             }
             state.isFinishing -> {
@@ -291,6 +346,7 @@ class MicStreamService : Service() {
             )
         }
         transportManager.enqueueControl(Protocol.CMD_TRIGGER_START)
+        syncPowerLocks()
         updateNotification()
     }
 
@@ -345,6 +401,8 @@ class MicStreamService : Service() {
                     dictationStartedElapsedMs = 0L
                 )
             }
+            syncPowerLocks()
+            maybeStopAfterBackgroundTake()
         } else {
             // Finished speaking during a brief outage: keep the spooled audio + stop
             // command safe while TransportManager reconnects within the grace window.
@@ -363,6 +421,7 @@ class MicStreamService : Service() {
                     dictationStartedElapsedMs = 0L
                 )
             }
+            syncPowerLocks()
         }
         updateNotification()
     }
@@ -375,9 +434,11 @@ class MicStreamService : Service() {
                 _uiState.update {
                     it.copy(isBufferingOffline = false, bufferedAudioMs = 0)
                 }
+                syncPowerLocks()
                 if (isRunning) {
                     updateNotification()
                 }
+                maybeStopAfterBackgroundTake()
             }
         }
     }
@@ -406,7 +467,9 @@ class MicStreamService : Service() {
                         errorMessage = getString(R.string.error_offline_sync_timeout)
                     )
                 }
+                syncPowerLocks()
                 updateNotification()
+                maybeStopAfterBackgroundTake()
             }
             offlineRecoveryRunnable = task
             mainHandler.postDelayed(task, OFFLINE_RECOVERY_TIMEOUT_MS)
@@ -459,9 +522,11 @@ class MicStreamService : Service() {
         isRunning = true
         isMuted = false
         pendingOfflineStop = false
+        stopWhenTakeFinishes = false
+        backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        backgroundStopRunnable = null
         cancelPendingStop()
         cancelOfflineRecoveryTimeout()
-        acquireLocks()
         _audioMeter.value = AudioMeterFrame.SILENT
         _whisperTelemetry.value = WhisperTelemetry.IDLE
         _uiState.update {
@@ -479,6 +544,7 @@ class MicStreamService : Service() {
                 errorMessage = null
             )
         }
+        syncPowerLocks()
         updateNotification()
         transportManager.start()
     }
@@ -576,6 +642,7 @@ class MicStreamService : Service() {
             }
         }
 
+        syncPowerLocks()
         updateNotification()
     }
 
@@ -614,6 +681,9 @@ class MicStreamService : Service() {
         isRunning = false
         isMuted = false
         pendingOfflineStop = false
+        stopWhenTakeFinishes = false
+        backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        backgroundStopRunnable = null
         cancelPendingStop()
         cancelOfflineRecoveryTimeout()
         audioEngine.stop()
@@ -712,39 +782,68 @@ class MicStreamService : Service() {
         manager.notify(NOTIFICATION_ID, buildNotification(_uiState.value))
     }
 
-    private fun acquireLocks() {
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (wakeLock == null) {
-                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PhoneMicHandy::AudioStream")?.apply {
-                    setReferenceCounted(false)
+    /**
+     * Battery-aware lock management:
+     * - `PARTIAL_WAKE_LOCK` is held only while actively dictating/finishing/flushing
+     *   (or when the user explicitly opted into background streaming).
+     * - `WifiLock` is held only when on Wi-Fi or searching (released immediately over USB).
+     */
+    private fun syncPowerLocks() {
+        val state = _uiState.value
+        val needWakeLock = isRunning && (
+            state.isDictating || state.isFinishing || pendingOfflineStop || prefs.runInBackground
+        )
+        val needWifiLock = isRunning && (
+            state.status == ServiceConnectionStatus.CONNECTED_WIFI ||
+                state.status == ServiceConnectionStatus.SEARCHING
+        )
+
+        if (needWakeLock) {
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (wakeLock == null) {
+                    wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PhoneMicHandy::AudioStream")?.apply {
+                        setReferenceCounted(false)
+                    }
                 }
+                if (wakeLock?.isHeld == false) {
+                    wakeLock?.acquire(WAKE_LOCK_MAX_MS)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to acquire WakeLock", e)
             }
-            if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire()
+        } else {
+            try {
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+            } catch (_: Exception) {
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to acquire WakeLock", e)
         }
 
-        try {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            if (wifiLock == null) {
-                @Suppress("DEPRECATION")
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        if (needWifiLock) {
+            try {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                if (wifiLock == null) {
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm?.createWifiLock(mode, "PhoneMicHandy::WifiStream")?.apply {
+                        setReferenceCounted(false)
+                    }
                 }
-                wifiLock = wm?.createWifiLock(mode, "PhoneMicHandy::WifiStream")?.apply {
-                    setReferenceCounted(false)
+                if (wifiLock?.isHeld == false) {
+                    wifiLock?.acquire()
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to acquire WifiLock", e)
             }
-            if (wifiLock?.isHeld == false) {
-                wifiLock?.acquire()
+        } else {
+            try {
+                if (wifiLock?.isHeld == true) wifiLock?.release()
+            } catch (_: Exception) {
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to acquire WifiLock", e)
         }
     }
 
@@ -780,6 +879,9 @@ class MicStreamService : Service() {
         }
         isRunning = false
         pendingOfflineStop = false
+        stopWhenTakeFinishes = false
+        backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        backgroundStopRunnable = null
         cancelPendingStop()
         cancelOfflineRecoveryTimeout()
         audioEngine.stop()
@@ -816,6 +918,8 @@ class MicStreamService : Service() {
         private const val TAG = "MicStreamService"
         private const val NOTIFICATION_ID = 1001
         private const val OFFLINE_RECOVERY_TIMEOUT_MS = 15_000L
+        private const val BACKGROUND_GRACE_MS = 2_000L
+        private const val WAKE_LOCK_MAX_MS = 10 * 60 * 1000L
         private const val ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE"
 
         const val ACTION_CONNECT = "com.phonemic.handy.action.CONNECT"
@@ -852,6 +956,26 @@ class MicStreamService : Service() {
         fun setLabTelemetryActive(enabled: Boolean) {
             labTelemetryRequested = enabled
             activeInstance?.applyLabTelemetryFlag(enabled)
+        }
+
+        /** Cancels any pending auto-disconnect grace timer when the user returns to the app. */
+        fun notifyAppForegrounded() {
+            activeInstance?.onAppForegrounded()
+        }
+
+        /** Schedules clean auto-disconnect when leaving the app (unless Run in Background is enabled). */
+        fun notifyAppBackgrounded() {
+            activeInstance?.onAppBackgrounded()
+        }
+
+        /** Re-evaluates wake/Wi-Fi locks immediately when the background-mode setting changes. */
+        fun refreshPowerPolicy() {
+            activeInstance?.let { svc ->
+                svc.syncPowerLocks()
+                if (svc.prefs.runInBackground) {
+                    svc.onAppForegrounded()
+                }
+            }
         }
     }
 }

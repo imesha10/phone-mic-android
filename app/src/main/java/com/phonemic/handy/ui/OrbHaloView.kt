@@ -49,6 +49,12 @@ class OrbHaloView @JvmOverloads constructor(
     private var orbitAngle = 0f
     private var lastFrameMs = 0L
     private var running = false
+    private var windowVisible = true
+    private var cachedOrbitCx = 0f
+    private var cachedOrbitCy = 0f
+    private var cachedOrbitC1 = 0
+    private var cachedOrbitC2 = 0
+    private var cachedOrbitAlpha = -1
 
     private val tickRunnable = Runnable {
         if (running) invalidate()
@@ -90,7 +96,19 @@ class OrbHaloView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE) {
+        if (visibility == VISIBLE && windowVisible) {
+            lastFrameMs = SystemClock.uptimeMillis()
+            startIfNeeded()
+        } else {
+            running = false
+            removeCallbacks(tickRunnable)
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == VISIBLE)
+        if (windowVisible && this.visibility == VISIBLE) {
             lastFrameMs = SystemClock.uptimeMillis()
             startIfNeeded()
         } else {
@@ -100,11 +118,15 @@ class OrbHaloView @JvmOverloads constructor(
     }
 
     private fun startIfNeeded() {
-        if (!running && isAttachedToWindow && visibility == VISIBLE) {
+        if (!running && isAttachedToWindow && windowVisible && visibility == VISIBLE) {
             running = true
             lastFrameMs = SystemClock.uptimeMillis()
             postInvalidateOnAnimation()
         }
+    }
+
+    private fun isIdleSettled(): Boolean {
+        return !isConnected && !isSearching && !isActive && activeBlend < 0.004f && smoothLevel < 0.004f
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -114,7 +136,7 @@ class OrbHaloView @JvmOverloads constructor(
         if (w <= 0f || h <= 0f) return
 
         val now = SystemClock.uptimeMillis()
-        val dt = ((now - lastFrameMs).coerceIn(1L, 50L)) / 1000f
+        val dt = ((now - lastFrameMs).coerceIn(1L, 64L)) / 1000f
         lastFrameMs = now
 
         val targetActive = if (isActive) 1f else 0f
@@ -175,17 +197,26 @@ class OrbHaloView @JvmOverloads constructor(
             }
             canvas.save()
             canvas.rotate(orbitAngle, cx, cy)
-            orbitPaint.shader = SweepGradient(
-                cx,
-                cy,
-                intArrayOf(
-                    Color.TRANSPARENT,
-                    ColorUtils.setAlphaComponent(tint, arcAlpha / 2),
-                    ColorUtils.setAlphaComponent(tintEnd, arcAlpha),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0f, 0.35f, 0.65f, 1f)
-            )
+            if (cachedOrbitCx != cx || cachedOrbitCy != cy || cachedOrbitC1 != tint ||
+                cachedOrbitC2 != tintEnd || cachedOrbitAlpha != arcAlpha
+            ) {
+                cachedOrbitCx = cx
+                cachedOrbitCy = cy
+                cachedOrbitC1 = tint
+                cachedOrbitC2 = tintEnd
+                cachedOrbitAlpha = arcAlpha
+                orbitPaint.shader = SweepGradient(
+                    cx,
+                    cy,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        ColorUtils.setAlphaComponent(tint, arcAlpha / 2),
+                        ColorUtils.setAlphaComponent(tintEnd, arcAlpha),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.35f, 0.65f, 1f)
+                )
+            }
             canvas.drawArc(orbitRect, 0f, 360f, false, orbitPaint)
             canvas.restore()
         }
@@ -204,7 +235,12 @@ class OrbHaloView @JvmOverloads constructor(
         }
 
         if (running) {
-            postOnAnimation(tickRunnable)
+            if (isIdleSettled()) {
+                running = false
+            } else {
+                val frameDelayMs = if (isActive || activeBlend > 0.05f) 16L else 40L
+                postDelayed(tickRunnable, frameDelayMs)
+            }
         }
     }
 }
