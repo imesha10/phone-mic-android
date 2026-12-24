@@ -10,4 +10,17 @@
 
     <color name="status_idle_bg">#2E3138</color>
     <color name="status_idle_fg">#C4C7CF</color>
+
+    <color name="wave_ready_start">#60A5FA</color>
+    <color name="wave_ready_end">#A78BFA</color>
+
+    <color name="wave_active_start">#FF4D6D</color>
+    <color name="wave_active_mid">#FF7B54</color>
+    <color name="wave_active_end">#E879F9</color>
+
+    <color name="dictate_active_bg">#FF425E</color>
+    <color name="dictate_active_fg">#FFFFFF</color>
+
+    <color name="muted_tint_bg">#4A1B20</color>
+    <color name="muted_tint_fg">#FFB3B8</color>
 </resources>

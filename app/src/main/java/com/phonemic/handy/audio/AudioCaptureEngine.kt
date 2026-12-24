@@ -8,7 +8,30 @@ import android.util.Log
 import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.protocol.Protocol
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.sqrt
+
+/**
+ * Snapshot of live voice energy for driving the 60 fps waveform visualization.
+ */
+data class AudioMeterFrame(
+    val level: Float = 0f,
+    val bands: FloatArray = FloatArray(BAND_COUNT),
+    val seq: Long = 0L
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AudioMeterFrame) return false
+        return seq == other.seq && level == other.level
+    }
+
+    override fun hashCode(): Int = 31 * seq.hashCode() + level.hashCode()
+
+    companion object {
+        const val BAND_COUNT = 16
+        val SILENT = AudioMeterFrame(0f, FloatArray(BAND_COUNT), 0L)
+    }
+}
 
 /**
  * Captures 48 kHz mono 16-bit little-endian PCM in exact 20 ms frames (1,920 bytes).
@@ -17,7 +40,7 @@ import kotlin.math.sqrt
  * privacy indicator and conserving battery whenever muted or disconnected.
  */
 class AudioCaptureEngine(
-    private val onAudioFrame: (bytes: ByteArray, length: Int, normalizedLevel: Float) -> Unit,
+    private val onAudioFrame: (bytes: ByteArray, length: Int, meter: AudioMeterFrame) -> Unit,
     private val onError: (String) -> Unit
 ) {
     private val running = AtomicBoolean(false)
@@ -25,6 +48,7 @@ class AudioCaptureEngine(
     private var audioRecord: AudioRecord? = null
     @Volatile
     private var captureThread: Thread? = null
+    private var frameSeq = 0L
 
     val isCapturing: Boolean
         get() = running.get()
@@ -107,8 +131,8 @@ class AudioCaptureEngine(
                     break
                 }
                 if (offset == Protocol.BYTES_PER_FRAME) {
-                    val level = computeNormalizedRms(frameBuf, offset)
-                    onAudioFrame(frameBuf, offset, level)
+                    val meter = analyzeVoiceFrame(frameBuf, offset, ++frameSeq)
+                    onAudioFrame(frameBuf, offset, meter)
                 }
             }
         }, "phone-mic-capture")
@@ -195,8 +219,50 @@ class AudioCaptureEngine(
                 i += 2
             }
             val rms = sqrt(sumSq / count)
-            // Boost speech RMS so normal talking fills ~35%-85% of the live meter.
             return (rms * 4.5).toFloat().coerceIn(0f, 1f)
+        }
+
+        /**
+         * Extracts normalized overall RMS plus 16 organic voice-band energy values
+         * (combining sub-window energy + high-frequency derivative energy so vowels
+         * and crisp consonants animate the waveform distinctly).
+         */
+        fun analyzeVoiceFrame(pcmLe: ByteArray, length: Int, seq: Long): AudioMeterFrame {
+            if (length < 2) return AudioMeterFrame.SILENT
+            val sampleCount = length / 2
+            val bandCount = AudioMeterFrame.BAND_COUNT
+            val samplesPerSlice = (sampleCount / bandCount).coerceAtLeast(1)
+            val bands = FloatArray(bandCount)
+
+            var totalSumSq = 0.0
+            var prevSample = 0.0
+
+            for (b in 0 until bandCount) {
+                val startSample = b * samplesPerSlice
+                val endSample = if (b == bandCount - 1) sampleCount else minOf(sampleCount, startSample + samplesPerSlice)
+                val sliceLen = (endSample - startSample).coerceAtLeast(1)
+                var sliceSumSq = 0.0
+                var diffSum = 0.0
+                for (s in startSample until endSample) {
+                    val idx = s * 2
+                    val lo = pcmLe[idx].toInt() and 0xFF
+                    val hi = pcmLe[idx + 1].toInt()
+                    val sample = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
+                    sliceSumSq += sample * sample
+                    diffSum += abs(sample - prevSample)
+                    prevSample = sample
+                }
+                totalSumSq += sliceSumSq
+                val sliceRms = sqrt(sliceSumSq / sliceLen)
+                val hfTexture = (diffSum / sliceLen) * 1.8
+                // Blend low/mid loudness with subtle high-frequency consonant texture.
+                val blended = if (b % 3 == 0) sliceRms * 5.2 else sliceRms * 4.2 + hfTexture * 2.4
+                bands[b] = blended.toFloat().coerceIn(0f, 1f)
+            }
+
+            val overallRms = sqrt(totalSumSq / sampleCount)
+            val level = (overallRms * 4.8).toFloat().coerceIn(0f, 1f)
+            return AudioMeterFrame(level = level, bands = bands, seq = seq)
         }
     }
 }

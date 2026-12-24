@@ -4,51 +4,62 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.text.Editable
-import android.text.TextWatcher
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.phonemic.handy.databinding.ActivityMainBinding
 import com.phonemic.handy.net.TransportManager
 import com.phonemic.handy.prefs.AppPrefs
-import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.prefs.DictationMode
 import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.service.ServiceUiState
+import com.phonemic.handy.ui.SettingsBottomSheet
+import com.phonemic.handy.ui.WaveformMode
 import com.phonemic.handy.update.UpdateChecker
 import com.phonemic.handy.usb.UsbSetupBannerState
 import com.phonemic.handy.usb.UsbSetupHelper
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPrefs
-    private var settingsExpanded = false
-    private var currentBannerState: UsbSetupBannerState = UsbSetupBannerState.ALL_READY
+
+    private var forceSetupScreen = false
+    private var wasConnected = false
+    private var userDisconnectedThisSession = false
     private var holdingDictate = false
+    private var currentSetupBannerState = UsbSetupBannerState.ALL_READY
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true || hasMicPermission()
         if (micGranted) {
+            userDisconnectedThisSession = false
             sendServiceAction(MicStreamService.ACTION_CONNECT)
         } else {
             Snackbar.make(
@@ -61,71 +72,107 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         prefs = AppPrefs(this)
+        applySystemBarInsets()
+        setupStudioControls()
+        setupOnboardingControls()
+        observeServiceAndAudio()
+        startDictationTimerLoop()
 
-        setupControls()
-        setupSettingsDrawer()
-        observeServiceState()
+        // Existing connected session immediately unlocks Daily Studio mode.
+        wasConnected = MicStreamService.uiState.value.isConnected
+        if (wasConnected) {
+            prefs.hasCompletedSetup = true
+        }
+        updateVisibleScreen(MicStreamService.uiState.value)
+
+        // Seamless daily auto-connect once setup has been completed.
+        if (prefs.hasCompletedSetup && prefs.autoConnect && !userDisconnectedThisSession) {
+            if (hasMicPermission() && !MicStreamService.uiState.value.isActive) {
+                sendServiceAction(MicStreamService.ACTION_CONNECT)
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        refreshUsbSetupBanner()
+        refreshSetupUsbBanner()
+    }
+
+    private fun applySystemBarInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.updatePadding(
+                left = bars.left,
+                top = bars.top,
+                right = bars.right,
+                bottom = bars.bottom
+            )
+            insets
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun setupControls() {
-        binding.btnConnect.setOnClickListener {
+    private fun setupStudioControls() {
+        binding.btnStudioSettings.setOnClickListener {
+            openSettingsSheet()
+        }
+
+        binding.chipStudioStatus.setOnClickListener {
             val state = MicStreamService.uiState.value
-            if (state.isActive) {
-                sendServiceAction(MicStreamService.ACTION_DISCONNECT)
+            if (!state.isActive) {
+                requestPermissionsAndConnect()
+            } else {
+                openSettingsSheet()
+            }
+        }
+
+        binding.btnStudioMute.setOnClickListener {
+            if (MicStreamService.uiState.value.isActive) {
+                it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                sendServiceAction(MicStreamService.ACTION_TOGGLE_MUTE)
             } else {
                 requestPermissionsAndConnect()
             }
         }
 
-        binding.btnMute.setOnClickListener {
-            if (MicStreamService.uiState.value.isActive) {
-                sendServiceAction(MicStreamService.ACTION_TOGGLE_MUTE)
-            }
-        }
-
-        // Dictation mode segmented selector: Tap-to-Toggle vs Hold-to-Talk.
-        val initialModeId = when (prefs.dictationMode) {
-            DictationMode.TAP_TO_TOGGLE -> R.id.btnModeTap
-            DictationMode.HOLD_TO_TALK -> R.id.btnModeHold
-        }
-        binding.toggleDictationMode.check(initialModeId)
-        updateDictateButtonLabel()
-
-        binding.toggleDictationMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
-            prefs.dictationMode = if (checkedId == R.id.btnModeHold) {
-                DictationMode.HOLD_TO_TALK
-            } else {
-                DictationMode.TAP_TO_TOGGLE
-            }
-            updateDictateButtonLabel()
-        }
-
-        binding.btnDictate.setOnClickListener { view ->
-            if (prefs.dictationMode == DictationMode.TAP_TO_TOGGLE && MicStreamService.uiState.value.isConnected) {
+        // Primary Hero Dictate Orb: Tap-to-Toggle or Hold-to-Talk (configured in Settings).
+        binding.btnHeroDictate.setOnClickListener { view ->
+            val state = MicStreamService.uiState.value
+            if (!state.isActive) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                requestPermissionsAndConnect()
+                return@setOnClickListener
+            }
+            if (!state.isConnected) {
+                return@setOnClickListener
+            }
+            if (state.isMuted) {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                sendServiceAction(MicStreamService.ACTION_TOGGLE_MUTE)
+                return@setOnClickListener
+            }
+            if (prefs.dictationMode == DictationMode.TAP_TO_TOGGLE) {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                animateOrbBounce()
                 sendServiceAction(MicStreamService.ACTION_TRIGGER_TOGGLE)
             }
         }
 
-        binding.btnDictate.setOnTouchListener { view, event ->
-            if (prefs.dictationMode != DictationMode.HOLD_TO_TALK || !MicStreamService.uiState.value.isConnected) {
+        binding.btnHeroDictate.setOnTouchListener { view, event ->
+            val state = MicStreamService.uiState.value
+            if (!state.isConnected || state.isMuted || prefs.dictationMode != DictationMode.HOLD_TO_TALK) {
                 return@setOnTouchListener false
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     holdingDictate = true
                     view.isPressed = true
+                    view.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     sendServiceAction(MicStreamService.ACTION_TRIGGER_START)
                     true
@@ -134,6 +181,7 @@ class MainActivity : AppCompatActivity() {
                     if (holdingDictate) {
                         holdingDictate = false
                         view.isPressed = false
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         sendServiceAction(MicStreamService.ACTION_TRIGGER_STOP)
                     }
@@ -142,214 +190,402 @@ class MainActivity : AppCompatActivity() {
                 else -> false
             }
         }
+    }
 
-        // USB Setup Banner buttons.
-        binding.btnUsbBannerAction.setOnClickListener {
-            when (currentBannerState) {
+    private fun setupOnboardingControls() {
+        binding.btnSetupSettings.setOnClickListener {
+            openSettingsSheet()
+        }
+
+        binding.btnSetupConnect.setOnClickListener {
+            val state = MicStreamService.uiState.value
+            if (state.isActive) {
+                userDisconnectedThisSession = true
+                sendServiceAction(MicStreamService.ACTION_DISCONNECT)
+            } else {
+                requestPermissionsAndConnect()
+            }
+        }
+
+        binding.btnSetupSkip.setOnClickListener {
+            prefs.hasCompletedSetup = true
+            forceSetupScreen = false
+            updateVisibleScreen(MicStreamService.uiState.value)
+        }
+
+        binding.btnSetupUsbAction.setOnClickListener {
+            when (currentSetupBannerState) {
                 UsbSetupBannerState.NEED_DEV_OPTIONS -> {
-                    Toast.makeText(
-                        this,
-                        R.string.usb_banner_dev_options_toast,
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this, R.string.usb_banner_dev_options_toast, Toast.LENGTH_LONG).show()
                     UsbSetupHelper.openAboutPhone(this)
                 }
                 UsbSetupBannerState.NEED_USB_DEBUGGING -> {
-                    UsbSetupHelper.openDeveloperSettingHighlighted(
-                        this,
-                        UsbSetupHelper.PREF_KEY_ENABLE_ADB
-                    )
+                    UsbSetupHelper.openDeveloperSettingHighlighted(this, UsbSetupHelper.PREF_KEY_ENABLE_ADB)
                 }
                 UsbSetupBannerState.TIP_ADB_TIMEOUT -> {
-                    UsbSetupHelper.openDeveloperSettingHighlighted(
-                        this,
-                        UsbSetupHelper.PREF_KEY_ADB_AUTH_TIMEOUT
-                    )
+                    UsbSetupHelper.openDeveloperSettingHighlighted(this, UsbSetupHelper.PREF_KEY_ADB_AUTH_TIMEOUT)
                 }
                 UsbSetupBannerState.ALL_READY -> {}
             }
         }
 
-        binding.btnUsbBannerDismiss.setOnClickListener {
+        binding.btnSetupUsbDismiss.setOnClickListener {
             prefs.dismissedAdbTimeoutTip = true
-            refreshUsbSetupBanner()
+            refreshSetupUsbBanner()
         }
     }
 
-    private fun setupSettingsDrawer() {
-        binding.rowSettingsHeader.setOnClickListener {
-            settingsExpanded = !settingsExpanded
-            binding.layoutSettingsContent.visibility = if (settingsExpanded) View.VISIBLE else View.GONE
-            binding.ivSettingsChevron.animate()
-                .rotation(if (settingsExpanded) 180f else 0f)
-                .setDuration(180)
-                .start()
-        }
-
-        // Audio source exposed dropdown.
-        val sourceLabels = listOf(
-            getString(R.string.audio_source_voice_recognition),
-            getString(R.string.audio_source_voice_communication),
-            getString(R.string.audio_source_unprocessed)
-        )
-        val sourceOptions = listOf(
-            AudioSourceOption.VOICE_RECOGNITION,
-            AudioSourceOption.VOICE_COMMUNICATION,
-            AudioSourceOption.UNPROCESSED
-        )
-        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, sourceLabels)
-        binding.dropdownAudioSource.setAdapter(adapter)
-        val selectedIndex = sourceOptions.indexOf(prefs.audioSource).coerceAtLeast(0)
-        binding.dropdownAudioSource.setText(sourceLabels[selectedIndex], false)
-        binding.dropdownAudioSource.setOnItemClickListener { _, _, position, _ ->
-            prefs.audioSource = sourceOptions[position]
-            if (MicStreamService.uiState.value.isActive) {
-                sendServiceAction(MicStreamService.ACTION_SETTINGS_UPDATED)
-            }
-        }
-
-        // Optional PIN & Manual PC IP fields.
-        binding.etPin.setText(prefs.pin)
-        binding.etPin.addTextChangedListener(simpleTextWatcher { prefs.pin = it })
-
-        binding.etManualIp.setText(prefs.manualHostIp)
-        binding.etManualIp.addTextChangedListener(simpleTextWatcher { prefs.manualHostIp = it })
-
-        // Keep Screen Awake switch.
-        binding.switchKeepAwake.isChecked = prefs.keepScreenAwake
-        binding.switchKeepAwake.setOnCheckedChangeListener { _, isChecked ->
-            prefs.keepScreenAwake = isChecked
-            applyKeepScreenAwake(MicStreamService.uiState.value.isConnected)
-        }
-
-        // USB Debugging Settings shortcut inside Settings drawer.
-        binding.btnUsbDebugSettings.setOnClickListener {
-            UsbSetupHelper.openDeveloperSettingHighlighted(
-                this,
-                UsbSetupHelper.PREF_KEY_ENABLE_ADB
-            )
-        }
-
-        // In-app GitHub Release Update Checker.
-        binding.tvVersionFooter.text = getString(R.string.version_footer, BuildConfig.VERSION_NAME)
-        binding.btnCheckUpdates.setOnClickListener {
-            checkForAppUpdates()
-        }
-    }
-
-    private fun observeServiceState() {
+    private fun observeServiceAndAudio() {
         val fallbackDeviceName = TransportManager.resolveFriendlyDeviceName(this)
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                MicStreamService.uiState.collect { state ->
-                    renderServiceState(state, fallbackDeviceName)
+                launch {
+                    MicStreamService.uiState.collect { state ->
+                        if (!wasConnected && state.isConnected) {
+                            forceSetupScreen = false
+                        }
+                        wasConnected = state.isConnected
+                        updateVisibleScreen(state)
+                        renderStudio(state)
+                        renderSetup(state, fallbackDeviceName)
+                        applyKeepScreenAwake(state.isConnected)
+                    }
+                }
+                launch {
+                    MicStreamService.audioMeter.collect { meter ->
+                        binding.voiceWaveform.updateAudio(meter)
+                        binding.orbHalo.setVoiceLevel(meter.level)
+                    }
                 }
             }
         }
     }
 
-    private fun renderServiceState(state: ServiceUiState, fallbackDeviceName: String) {
-        val deviceName = state.deviceName.ifBlank { fallbackDeviceName }
-        binding.tvDeviceName.text = getString(R.string.device_label, deviceName)
+    private fun startDictationTimerLoop() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    val state = MicStreamService.uiState.value
+                    if (state.isDictating && state.dictationStartedElapsedMs > 0L) {
+                        val elapsedSec = ((SystemClock.elapsedRealtime() - state.dictationStartedElapsedMs) / 1000L)
+                            .coerceAtLeast(0L)
+                        val mins = elapsedSec / 60L
+                        val secs = elapsedSec % 60L
+                        binding.tvStudioTimer.text = String.format(java.util.Locale.US, "%d:%02d", mins, secs)
+                        binding.tvStudioTimer.visibility = View.VISIBLE
+                    } else {
+                        binding.tvStudioTimer.visibility = View.GONE
+                    }
+                    delay(200L)
+                }
+            }
+        }
+    }
 
+    private fun updateVisibleScreen(state: ServiceUiState) {
+        val showStudio = (prefs.hasCompletedSetup || state.isConnected) && !forceSetupScreen
+        binding.layoutStudio.visibility = if (showStudio) View.VISIBLE else View.GONE
+        binding.layoutSetup.visibility = if (showStudio) View.GONE else View.VISIBLE
+    }
+
+    private fun renderStudio(state: ServiceUiState) {
+        // 1. Top Status Pill
         when (state.status) {
             ServiceConnectionStatus.CONNECTED_USB -> {
-                binding.chipStatus.text = getString(R.string.status_connected_usb)
-                binding.chipStatus.setChipIconResource(R.drawable.ic_usb)
-                binding.chipStatus.setChipBackgroundColorResource(R.color.status_usb_bg)
-                binding.chipStatus.setChipIconTintResource(R.color.status_usb_fg)
-                binding.chipStatus.setTextColor(ContextCompat.getColor(this, R.color.status_usb_fg))
-                binding.tvHostName.text = getString(R.string.connected_pc_label, state.hostName)
+                val label = if (state.hostName.isNotBlank()) {
+                    getString(R.string.status_pill_connected, getString(R.string.status_connected_usb), state.hostName)
+                } else {
+                    getString(R.string.status_connected_usb_full)
+                }
+                styleStatusChip(binding.chipStudioStatus, label, R.drawable.ic_usb, R.color.status_usb_bg, R.color.status_usb_fg)
             }
             ServiceConnectionStatus.CONNECTED_WIFI -> {
-                binding.chipStatus.text = getString(R.string.status_connected_wifi)
-                binding.chipStatus.setChipIconResource(R.drawable.ic_wifi)
-                binding.chipStatus.setChipBackgroundColorResource(R.color.status_wifi_bg)
-                binding.chipStatus.setChipIconTintResource(R.color.status_wifi_fg)
-                binding.chipStatus.setTextColor(ContextCompat.getColor(this, R.color.status_wifi_fg))
-                binding.tvHostName.text = getString(R.string.connected_pc_label, state.hostName)
+                val label = if (state.hostName.isNotBlank()) {
+                    getString(R.string.status_pill_connected, getString(R.string.status_connected_wifi), state.hostName)
+                } else {
+                    getString(R.string.status_connected_wifi_full)
+                }
+                styleStatusChip(binding.chipStudioStatus, label, R.drawable.ic_wifi, R.color.status_wifi_bg, R.color.status_wifi_fg)
             }
             ServiceConnectionStatus.SEARCHING -> {
-                binding.chipStatus.text = getString(R.string.status_searching)
-                binding.chipStatus.setChipIconResource(R.drawable.ic_wifi)
-                binding.chipStatus.setChipBackgroundColorResource(R.color.status_searching_bg)
-                binding.chipStatus.setChipIconTintResource(R.color.status_searching_fg)
-                binding.chipStatus.setTextColor(ContextCompat.getColor(this, R.color.status_searching_fg))
-                binding.tvHostName.text = state.errorMessage ?: getString(R.string.searching_pc_hint)
+                styleStatusChip(
+                    binding.chipStudioStatus,
+                    getString(R.string.status_searching),
+                    R.drawable.ic_wifi,
+                    R.color.status_searching_bg,
+                    R.color.status_searching_fg
+                )
             }
             ServiceConnectionStatus.DISCONNECTED -> {
-                binding.chipStatus.text = getString(R.string.status_disconnected)
-                binding.chipStatus.setChipIconResource(R.drawable.ic_mic_off)
-                binding.chipStatus.setChipBackgroundColorResource(R.color.status_idle_bg)
-                binding.chipStatus.setChipIconTintResource(R.color.status_idle_fg)
-                binding.chipStatus.setTextColor(ContextCompat.getColor(this, R.color.status_idle_fg))
-                binding.tvHostName.text = state.errorMessage ?: getString(R.string.disconnected_pc_hint)
+                styleStatusChip(
+                    binding.chipStudioStatus,
+                    getString(R.string.status_disconnected),
+                    R.drawable.ic_mic_off,
+                    R.color.status_idle_bg,
+                    R.color.status_idle_fg
+                )
             }
         }
 
-        // Smooth live mic level bar (0..100).
-        val targetProgress = if (state.isConnected && !state.isMuted) {
-            (state.micLevel * 100f).toInt().coerceIn(0, 100)
+        // 2. Top Mute Toggle Button
+        binding.btnStudioMute.isEnabled = state.isActive
+        if (state.isMuted) {
+            binding.btnStudioMute.setIconResource(R.drawable.ic_mic_off)
+            binding.btnStudioMute.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.muted_tint_bg))
+            binding.btnStudioMute.iconTint = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.muted_tint_fg))
         } else {
-            0
+            binding.btnStudioMute.setIconResource(R.drawable.ic_mic)
+            val tonalBg = MaterialColors.getColor(binding.btnStudioMute, com.google.android.material.R.attr.colorSecondaryContainer)
+            val tonalFg = MaterialColors.getColor(binding.btnStudioMute, com.google.android.material.R.attr.colorOnSecondaryContainer)
+            binding.btnStudioMute.backgroundTintList = ColorStateList.valueOf(tonalBg)
+            binding.btnStudioMute.iconTint = ColorStateList.valueOf(tonalFg)
         }
-        binding.progressMicLevel.setProgressCompat(targetProgress, true)
 
-        // Primary Connect/Disconnect button.
-        binding.btnConnect.text = if (state.isActive) {
+        // 3. Center Waveform & State Label
+        val waveformMode = when {
+            !state.isActive -> WaveformMode.DISCONNECTED
+            !state.isConnected -> WaveformMode.SEARCHING
+            state.isMuted -> WaveformMode.MUTED
+            state.isDictating -> WaveformMode.ACTIVE
+            else -> WaveformMode.READY
+        }
+        binding.voiceWaveform.setMode(waveformMode)
+        binding.orbHalo.setOrbState(
+            connected = state.isConnected && !state.isMuted,
+            active = state.isConnected && !state.isMuted && state.isDictating
+        )
+
+        val transportText = when (state.status) {
+            ServiceConnectionStatus.CONNECTED_USB -> getString(R.string.status_connected_usb)
+            ServiceConnectionStatus.CONNECTED_WIFI -> getString(R.string.status_connected_wifi)
+            else -> ""
+        }
+
+        when (waveformMode) {
+            WaveformMode.ACTIVE -> {
+                binding.viewRecordingDot.visibility = View.VISIBLE
+                binding.tvStudioState.setText(R.string.studio_state_listening)
+                binding.tvStudioSubtitle.text = getString(
+                    R.string.studio_sub_connected,
+                    state.hostName.ifBlank { "Handy PC" },
+                    transportText
+                )
+            }
+            WaveformMode.READY -> {
+                binding.viewRecordingDot.visibility = View.GONE
+                binding.tvStudioState.setText(R.string.studio_state_ready)
+                binding.tvStudioSubtitle.text = getString(
+                    R.string.studio_sub_connected,
+                    state.hostName.ifBlank { "Handy PC" },
+                    transportText
+                )
+            }
+            WaveformMode.MUTED -> {
+                binding.viewRecordingDot.visibility = View.GONE
+                binding.tvStudioState.setText(R.string.studio_state_muted)
+                binding.tvStudioSubtitle.setText(R.string.studio_sub_muted)
+            }
+            WaveformMode.SEARCHING -> {
+                binding.viewRecordingDot.visibility = View.GONE
+                binding.tvStudioState.setText(R.string.studio_state_searching)
+                binding.tvStudioSubtitle.text = state.errorMessage ?: getString(R.string.studio_sub_searching)
+            }
+            WaveformMode.DISCONNECTED -> {
+                binding.viewRecordingDot.visibility = View.GONE
+                binding.tvStudioState.setText(R.string.studio_state_disconnected)
+                binding.tvStudioSubtitle.text = state.errorMessage ?: getString(R.string.studio_sub_disconnected)
+            }
+        }
+
+        // 4. Bottom Hero Dictate Orb Appearance + Hint
+        renderHeroOrb(state)
+    }
+
+    private fun renderHeroOrb(state: ServiceUiState) {
+        val primaryBg = MaterialColors.getColor(binding.btnHeroDictate, com.google.android.material.R.attr.colorPrimary)
+        val primaryFg = MaterialColors.getColor(binding.btnHeroDictate, com.google.android.material.R.attr.colorOnPrimary)
+        val tonalBg = MaterialColors.getColor(binding.btnHeroDictate, com.google.android.material.R.attr.colorSurfaceVariant)
+        val tonalFg = MaterialColors.getColor(binding.btnHeroDictate, com.google.android.material.R.attr.colorOnSurfaceVariant)
+        val activeBg = ContextCompat.getColor(this, R.color.dictate_active_bg)
+        val activeFg = ContextCompat.getColor(this, R.color.dictate_active_fg)
+
+        when {
+            !state.isActive -> {
+                binding.btnHeroDictate.isEnabled = true
+                binding.btnHeroDictate.setIconResource(R.drawable.ic_mic)
+                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(tonalBg)
+                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(tonalFg)
+                binding.tvOrbHint.setText(R.string.orb_hint_connect)
+            }
+            !state.isConnected -> {
+                binding.btnHeroDictate.isEnabled = false
+                binding.btnHeroDictate.setIconResource(R.drawable.ic_wifi)
+                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(tonalBg)
+                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(tonalFg)
+                binding.tvOrbHint.setText(R.string.orb_hint_connecting)
+            }
+            state.isMuted -> {
+                binding.btnHeroDictate.isEnabled = true
+                binding.btnHeroDictate.setIconResource(R.drawable.ic_mic_off)
+                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.muted_tint_bg))
+                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.muted_tint_fg))
+                binding.tvOrbHint.setText(R.string.orb_hint_unmute)
+            }
+            state.isDictating -> {
+                binding.btnHeroDictate.isEnabled = true
+                val iconRes = if (prefs.dictationMode == DictationMode.TAP_TO_TOGGLE) {
+                    R.drawable.ic_stop
+                } else {
+                    R.drawable.ic_mic
+                }
+                binding.btnHeroDictate.setIconResource(iconRes)
+                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(activeBg)
+                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(activeFg)
+                binding.tvOrbHint.setText(
+                    if (prefs.dictationMode == DictationMode.HOLD_TO_TALK) {
+                        R.string.orb_hint_hold_active
+                    } else {
+                        R.string.orb_hint_tap_active
+                    }
+                )
+            }
+            else -> {
+                binding.btnHeroDictate.isEnabled = true
+                binding.btnHeroDictate.setIconResource(R.drawable.ic_mic)
+                binding.btnHeroDictate.backgroundTintList = ColorStateList.valueOf(primaryBg)
+                binding.btnHeroDictate.iconTint = ColorStateList.valueOf(primaryFg)
+                binding.tvOrbHint.setText(
+                    if (prefs.dictationMode == DictationMode.HOLD_TO_TALK) {
+                        R.string.orb_hint_hold_ready
+                    } else {
+                        R.string.orb_hint_tap_ready
+                    }
+                )
+            }
+        }
+    }
+
+    private fun renderSetup(state: ServiceUiState, fallbackDeviceName: String) {
+        val phoneName = state.deviceName.ifBlank { fallbackDeviceName }
+        binding.tvSetupDeviceName.text = getString(R.string.device_label, phoneName)
+        when (state.status) {
+            ServiceConnectionStatus.CONNECTED_USB -> {
+                styleStatusChip(binding.chipSetupStatus, getString(R.string.status_connected_usb_full), R.drawable.ic_usb, R.color.status_usb_bg, R.color.status_usb_fg)
+            }
+            ServiceConnectionStatus.CONNECTED_WIFI -> {
+                styleStatusChip(binding.chipSetupStatus, getString(R.string.status_connected_wifi_full), R.drawable.ic_wifi, R.color.status_wifi_bg, R.color.status_wifi_fg)
+            }
+            ServiceConnectionStatus.SEARCHING -> {
+                styleStatusChip(binding.chipSetupStatus, getString(R.string.status_searching), R.drawable.ic_wifi, R.color.status_searching_bg, R.color.status_searching_fg)
+            }
+            ServiceConnectionStatus.DISCONNECTED -> {
+                styleStatusChip(binding.chipSetupStatus, getString(R.string.status_disconnected), R.drawable.ic_mic_off, R.color.status_idle_bg, R.color.status_idle_fg)
+            }
+        }
+        binding.btnSetupConnect.text = if (state.isActive) {
             getString(R.string.action_disconnect)
         } else {
-            getString(R.string.action_connect)
-        }
-
-        // Mute / Resume button.
-        binding.btnMute.isEnabled = state.isActive
-        binding.btnMute.text = if (state.isMuted) {
-            getString(R.string.action_resume_mic)
-        } else {
-            getString(R.string.action_mute_mic)
-        }
-        binding.btnMute.setIconResource(if (state.isMuted) R.drawable.ic_mic else R.drawable.ic_mic_off)
-
-        // Dictate button enabled whenever connected.
-        binding.btnDictate.isEnabled = state.isConnected
-
-        applyKeepScreenAwake(state.isConnected)
-    }
-
-    private fun updateDictateButtonLabel() {
-        binding.btnDictate.text = when (prefs.dictationMode) {
-            DictationMode.TAP_TO_TOGGLE -> getString(R.string.action_dictate_tap)
-            DictationMode.HOLD_TO_TALK -> getString(R.string.action_dictate_hold)
+            getString(R.string.setup_connect_button)
         }
     }
 
-    private fun refreshUsbSetupBanner() {
+    private fun styleStatusChip(
+        chip: com.google.android.material.chip.Chip,
+        text: String,
+        iconRes: Int,
+        bgColorRes: Int,
+        fgColorRes: Int
+    ) {
+        chip.text = text
+        chip.setChipIconResource(iconRes)
+        chip.setChipBackgroundColorResource(bgColorRes)
+        chip.setChipIconTintResource(fgColorRes)
+        chip.setTextColor(ContextCompat.getColor(this, fgColorRes))
+    }
+
+    private fun animateOrbBounce() {
+        binding.btnHeroDictate.animate()
+            .scaleX(0.92f)
+            .scaleY(0.92f)
+            .setDuration(75)
+            .withEndAction {
+                binding.btnHeroDictate.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(140)
+                    .start()
+            }
+            .start()
+    }
+
+    private fun refreshSetupUsbBanner() {
         val state = UsbSetupHelper.evaluateBannerState(this, prefs.dismissedAdbTimeoutTip)
-        currentBannerState = state
+        currentSetupBannerState = state
         when (state) {
             UsbSetupBannerState.NEED_DEV_OPTIONS -> {
-                binding.cardUsbBanner.visibility = View.VISIBLE
-                binding.tvUsbBannerMessage.setText(R.string.usb_banner_need_dev_options)
-                binding.btnUsbBannerAction.setText(R.string.usb_banner_btn_about_phone)
-                binding.btnUsbBannerDismiss.visibility = View.GONE
+                binding.cardSetupUsbBanner.visibility = View.VISIBLE
+                binding.tvSetupUsbMessage.setText(R.string.usb_banner_need_dev_options)
+                binding.btnSetupUsbAction.setText(R.string.usb_banner_btn_about_phone)
+                binding.btnSetupUsbDismiss.visibility = View.GONE
             }
             UsbSetupBannerState.NEED_USB_DEBUGGING -> {
-                binding.cardUsbBanner.visibility = View.VISIBLE
-                binding.tvUsbBannerMessage.setText(R.string.usb_banner_need_usb_debug)
-                binding.btnUsbBannerAction.setText(R.string.usb_banner_btn_enable_usb)
-                binding.btnUsbBannerDismiss.visibility = View.GONE
+                binding.cardSetupUsbBanner.visibility = View.VISIBLE
+                binding.tvSetupUsbMessage.setText(R.string.usb_banner_need_usb_debug)
+                binding.btnSetupUsbAction.setText(R.string.usb_banner_btn_enable_usb)
+                binding.btnSetupUsbDismiss.visibility = View.GONE
             }
             UsbSetupBannerState.TIP_ADB_TIMEOUT -> {
-                binding.cardUsbBanner.visibility = View.VISIBLE
-                binding.tvUsbBannerMessage.setText(R.string.usb_banner_adb_timeout_tip)
-                binding.btnUsbBannerAction.setText(R.string.usb_banner_btn_open_setting)
-                binding.btnUsbBannerDismiss.visibility = View.VISIBLE
+                binding.cardSetupUsbBanner.visibility = View.VISIBLE
+                binding.tvSetupUsbMessage.setText(R.string.usb_banner_adb_timeout_tip)
+                binding.btnSetupUsbAction.setText(R.string.usb_banner_btn_open_setting)
+                binding.btnSetupUsbDismiss.visibility = View.VISIBLE
             }
             UsbSetupBannerState.ALL_READY -> {
-                binding.cardUsbBanner.visibility = View.GONE
+                binding.cardSetupUsbBanner.visibility = View.GONE
             }
         }
+    }
+
+    private fun openSettingsSheet() {
+        if (supportFragmentManager.findFragmentByTag(SettingsBottomSheet.TAG) != null) return
+        SettingsBottomSheet().show(supportFragmentManager, SettingsBottomSheet.TAG)
+    }
+
+    // --- SettingsBottomSheet.Host ---
+
+    override fun onDictationModeChanged(mode: DictationMode) {
+        renderHeroOrb(MicStreamService.uiState.value)
+    }
+
+    override fun onConnectToggleRequested() {
+        val state = MicStreamService.uiState.value
+        if (state.isActive) {
+            userDisconnectedThisSession = true
+            sendServiceAction(MicStreamService.ACTION_DISCONNECT)
+        } else {
+            requestPermissionsAndConnect()
+        }
+    }
+
+    override fun onAudioSourceUpdated() {
+        if (MicStreamService.uiState.value.isActive) {
+            sendServiceAction(MicStreamService.ACTION_SETTINGS_UPDATED)
+        }
+    }
+
+    override fun onKeepScreenAwakeChanged(enabled: Boolean) {
+        applyKeepScreenAwake(MicStreamService.uiState.value.isConnected)
+    }
+
+    override fun onOpenSetupGuideRequested() {
+        forceSetupScreen = true
+        refreshSetupUsbBanner()
+        updateVisibleScreen(MicStreamService.uiState.value)
+    }
+
+    override fun onCheckUpdatesRequested() {
+        checkForAppUpdates()
     }
 
     private fun applyKeepScreenAwake(connected: Boolean) {
@@ -373,6 +609,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (needed.isEmpty()) {
+            userDisconnectedThisSession = false
             sendServiceAction(MicStreamService.ACTION_CONNECT)
         } else {
             permissionLauncher.launch(needed.toTypedArray())
@@ -394,10 +631,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkForAppUpdates() {
-        binding.btnCheckUpdates.isEnabled = false
         lifecycleScope.launch {
             val result = UpdateChecker.checkForUpdates()
-            binding.btnCheckUpdates.isEnabled = true
             result.onSuccess { info ->
                 if (info.isUpdateAvailable) {
                     val message = buildString {
@@ -432,16 +667,6 @@ class MainActivity : AppCompatActivity() {
                     getString(R.string.update_check_failed, err.message ?: "Network error"),
                     Snackbar.LENGTH_LONG
                 ).show()
-            }
-        }
-    }
-
-    private fun simpleTextWatcher(onChanged: (String) -> Unit): TextWatcher {
-        return object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                onChanged(s?.toString().orEmpty())
             }
         }
     }

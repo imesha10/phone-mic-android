@@ -13,6 +13,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -20,6 +21,7 @@ import com.phonemic.handy.MainActivity
 import com.phonemic.handy.PhoneMicApp
 import com.phonemic.handy.R
 import com.phonemic.handy.audio.AudioCaptureEngine
+import com.phonemic.handy.audio.AudioMeterFrame
 import com.phonemic.handy.net.ConnectionSnapshot
 import com.phonemic.handy.net.ConnectionTransport
 import com.phonemic.handy.net.TransportManager
@@ -42,7 +44,8 @@ data class ServiceUiState(
     val hostName: String = "",
     val deviceName: String = "",
     val isMuted: Boolean = false,
-    val micLevel: Float = 0f,
+    val isDictating: Boolean = false,
+    val dictationStartedElapsedMs: Long = 0L,
     val errorMessage: String? = null
 ) {
     val isActive: Boolean
@@ -65,8 +68,6 @@ class MicStreamService : Service() {
     private var isMuted = false
     @Volatile
     private var isRunning = false
-    @Volatile
-    private var lastLevelEmitMs = 0L
 
     private val usbAttachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -92,19 +93,16 @@ class MicStreamService : Service() {
         _uiState.update { it.copy(deviceName = deviceName) }
 
         audioEngine = AudioCaptureEngine(
-            onAudioFrame = { bytes, length, level ->
+            onAudioFrame = { bytes, length, meter ->
                 if (!isMuted) {
                     transportManager.sendAudioPcm(bytes, length)
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (now - lastLevelEmitMs >= 33L) {
-                        lastLevelEmitMs = now
-                        _uiState.update { it.copy(micLevel = level) }
-                    }
+                    _audioMeter.value = meter
                 }
             },
             onError = { message ->
                 Log.e(TAG, "Audio capture error: $message")
-                _uiState.update { it.copy(errorMessage = message, micLevel = 0f) }
+                _audioMeter.value = AudioMeterFrame.SILENT
+                _uiState.update { it.copy(errorMessage = message) }
             }
         )
 
@@ -135,23 +133,47 @@ class MicStreamService : Service() {
                 }
             }
             ACTION_TRIGGER_TOGGLE -> {
-                if (isRunning) {
+                if (isRunning && _uiState.value.isConnected) {
+                    if (isMuted) {
+                        setMuted(false)
+                    }
+                    val nowDictating = !_uiState.value.isDictating
+                    _uiState.update {
+                        it.copy(
+                            isDictating = nowDictating,
+                            dictationStartedElapsedMs = if (nowDictating) SystemClock.elapsedRealtime() else 0L
+                        )
+                    }
                     sendControlAsync(Protocol.CMD_TRIGGER_TOGGLE)
+                    updateNotification()
                 }
             }
             ACTION_TRIGGER_START -> {
-                if (isRunning) {
+                if (isRunning && _uiState.value.isConnected) {
+                    if (isMuted) {
+                        setMuted(false)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isDictating = true,
+                            dictationStartedElapsedMs = SystemClock.elapsedRealtime()
+                        )
+                    }
                     sendControlAsync(Protocol.CMD_TRIGGER_START)
+                    updateNotification()
                 }
             }
             ACTION_TRIGGER_STOP -> {
-                if (isRunning) {
+                if (isRunning && _uiState.value.isConnected) {
+                    _uiState.update {
+                        it.copy(isDictating = false, dictationStartedElapsedMs = 0L)
+                    }
                     sendControlAsync(Protocol.CMD_TRIGGER_STOP)
+                    updateNotification()
                 }
             }
             ACTION_SETTINGS_UPDATED -> {
                 if (isRunning && !isMuted && _uiState.value.isConnected) {
-                    // Restart AudioRecord so a new AudioSource selection takes effect immediately.
                     audioEngine.stop()
                     audioEngine.start(prefs.audioSource)
                 }
@@ -181,12 +203,14 @@ class MicStreamService : Service() {
         isRunning = true
         isMuted = false
         acquireLocks()
+        _audioMeter.value = AudioMeterFrame.SILENT
         _uiState.update {
             it.copy(
                 status = ServiceConnectionStatus.SEARCHING,
                 hostName = "",
                 isMuted = false,
-                micLevel = 0f,
+                isDictating = false,
+                dictationStartedElapsedMs = 0L,
                 errorMessage = null
             )
         }
@@ -205,11 +229,16 @@ class MicStreamService : Service() {
             else -> ServiceConnectionStatus.SEARCHING
         }
 
+        if (snapshot.connected) {
+            prefs.hasCompletedSetup = true
+        }
+
         _uiState.update {
             it.copy(
                 status = nextStatus,
                 hostName = snapshot.hostName,
-                micLevel = if (snapshot.connected && !isMuted) it.micLevel else 0f,
+                isDictating = if (snapshot.connected) it.isDictating else false,
+                dictationStartedElapsedMs = if (snapshot.connected) it.dictationStartedElapsedMs else 0L,
                 errorMessage = snapshot.errorMessage
             )
         }
@@ -219,7 +248,7 @@ class MicStreamService : Service() {
                 audioEngine.start(prefs.audioSource)
             }
         } else {
-            // Release AudioRecord while searching or muted to turn off the green mic dot & save battery.
+            _audioMeter.value = AudioMeterFrame.SILENT
             if (audioEngine.isCapturing) {
                 audioEngine.stop()
             }
@@ -232,6 +261,7 @@ class MicStreamService : Service() {
         isMuted = muted
         if (muted) {
             audioEngine.stop()
+            _audioMeter.value = AudioMeterFrame.SILENT
             sendControlAsync(Protocol.CMD_MUTE)
         } else {
             sendControlAsync(Protocol.CMD_UNMUTE)
@@ -242,7 +272,8 @@ class MicStreamService : Service() {
         _uiState.update {
             it.copy(
                 isMuted = muted,
-                micLevel = if (muted) 0f else it.micLevel
+                isDictating = if (muted) false else it.isDictating,
+                dictationStartedElapsedMs = if (muted) 0L else it.dictationStartedElapsedMs
             )
         }
         updateNotification()
@@ -260,12 +291,14 @@ class MicStreamService : Service() {
         audioEngine.stop()
         transportManager.stop()
         releaseLocks()
+        _audioMeter.value = AudioMeterFrame.SILENT
         _uiState.update {
             it.copy(
                 status = ServiceConnectionStatus.DISCONNECTED,
                 hostName = "",
                 isMuted = false,
-                micLevel = 0f,
+                isDictating = false,
+                dictationStartedElapsedMs = 0L,
                 errorMessage = null
             )
         }
@@ -299,6 +332,7 @@ class MicStreamService : Service() {
 
         val title = when {
             state.isMuted && state.isConnected -> getString(R.string.notif_muted)
+            state.isDictating && state.isConnected -> getString(R.string.notif_dictating)
             state.status == ServiceConnectionStatus.CONNECTED_USB -> getString(R.string.notif_streaming_usb)
             state.status == ServiceConnectionStatus.CONNECTED_WIFI -> getString(R.string.notif_streaming_wifi)
             else -> getString(R.string.notif_searching)
@@ -411,12 +445,14 @@ class MicStreamService : Service() {
             }
             usbReceiverRegistered = false
         }
+        _audioMeter.value = AudioMeterFrame.SILENT
         _uiState.update {
             it.copy(
                 status = ServiceConnectionStatus.DISCONNECTED,
                 hostName = "",
                 isMuted = false,
-                micLevel = 0f
+                isDictating = false,
+                dictationStartedElapsedMs = 0L
             )
         }
         super.onDestroy()
@@ -439,5 +475,8 @@ class MicStreamService : Service() {
 
         private val _uiState = MutableStateFlow(ServiceUiState())
         val uiState: StateFlow<ServiceUiState> = _uiState.asStateFlow()
+
+        private val _audioMeter = MutableStateFlow(AudioMeterFrame.SILENT)
+        val audioMeter: StateFlow<AudioMeterFrame> = _audioMeter.asStateFlow()
     }
 }

@@ -81,6 +81,10 @@ class ProtocolTest {
     fun rmsLevelOfSilenceIsZeroAndFullScaleIsOne() {
         val silence = ByteArray(Protocol.BYTES_PER_FRAME)
         assertEquals(0f, AudioCaptureEngine.computeNormalizedRms(silence, silence.size), 1e-6f)
+        val silentMeter = AudioCaptureEngine.analyzeVoiceFrame(silence, silence.size, 1L)
+        assertEquals(0f, silentMeter.level, 1e-6f)
+        assertEquals(16, silentMeter.bands.size)
+        assertTrue(silentMeter.bands.all { it == 0f })
 
         val loud = ByteArray(Protocol.BYTES_PER_FRAME)
         var i = 0
@@ -90,5 +94,8 @@ class ProtocolTest {
             i += 2
         }
         assertEquals(1f, AudioCaptureEngine.computeNormalizedRms(loud, loud.size), 1e-6f)
+        val loudMeter = AudioCaptureEngine.analyzeVoiceFrame(loud, loud.size, 2L)
+        assertEquals(1f, loudMeter.level, 1e-6f)
+        assertTrue(loudMeter.bands.all { it > 0.8f })
     }
 }

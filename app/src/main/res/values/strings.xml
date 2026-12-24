@@ -4,29 +4,56 @@
     <string name="notification_channel_name">Remote Microphone Stream</string>
     <string name="notification_channel_desc">Shows live USB or Wi-Fi connection status and microphone controls</string>
 
-    <string name="status_connected_usb">Connected (USB)</string>
-    <string name="status_connected_wifi">Connected (Wi-Fi)</string>
-    <string name="status_searching">Searching for PC…</string>
+    <string name="status_connected_usb">USB</string>
+    <string name="status_connected_wifi">Wi-Fi</string>
+    <string name="status_connected_usb_full">Connected (USB)</string>
+    <string name="status_connected_wifi_full">Connected (Wi-Fi)</string>
+    <string name="status_searching">Connecting…</string>
     <string name="status_disconnected">Disconnected</string>
+    <string name="status_pill_connected">%1$s · %2$s</string>
+
+    <string name="studio_state_listening">Listening</string>
+    <string name="studio_state_ready">Ready</string>
+    <string name="studio_state_muted">Mic Muted</string>
+    <string name="studio_state_searching">Searching for Handy…</string>
+    <string name="studio_state_disconnected">Disconnected</string>
+
+    <string name="studio_sub_connected">%1$s · 48 kHz %2$s</string>
+    <string name="studio_sub_muted">Tap the mic button to unmute</string>
+    <string name="studio_sub_searching">Looking for Handy on USB or Wi-Fi</string>
+    <string name="studio_sub_disconnected">Tap the button below to connect</string>
+
+    <string name="orb_hint_tap_ready">Tap to dictate</string>
+    <string name="orb_hint_tap_active">Tap to finish</string>
+    <string name="orb_hint_hold_ready">Hold to dictate</string>
+    <string name="orb_hint_hold_active">Release to finish</string>
+    <string name="orb_hint_connect">Tap to connect</string>
+    <string name="orb_hint_connecting">Connecting to PC…</string>
+    <string name="orb_hint_unmute">Tap to unmute</string>
+
+    <string name="setup_title">Set Up Your Phone Mic</string>
+    <string name="setup_subtitle">Stream low-latency 48 kHz voice directly to Handy over USB or Wi-Fi—no Windows drivers needed.</string>
+    <string name="setup_connect_button">Connect to Handy</string>
+    <string name="setup_skip_button">Continue to Studio</string>
 
     <string name="connected_pc_label">PC: %1$s</string>
     <string name="device_label">Phone: %1$s</string>
-    <string name="searching_pc_hint">Looking for Handy over USB or Wi-Fi…</string>
-    <string name="disconnected_pc_hint">Tap Connect to stream to Handy on your PC</string>
-    <string name="mic_level_label">Microphone Level</string>
 
     <string name="action_connect">Connect</string>
     <string name="action_disconnect">Disconnect</string>
-    <string name="action_mute_mic">Mute Mic</string>
-    <string name="action_resume_mic">Resume Mic</string>
     <string name="action_mute">Mute</string>
     <string name="action_resume">Resume</string>
 
-    <string name="dictate_section_title">Remote Handy Dictation</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_dictation">Dictation Button Mode</string>
     <string name="mode_tap_toggle">Tap to Toggle</string>
     <string name="mode_hold_talk">Hold to Talk</string>
-    <string name="action_dictate_tap">Dictate (Tap to Toggle)</string>
-    <string name="action_dictate_hold">Hold to Dictate</string>
+    <string name="mode_desc_tap">Tap the button once to start dictating and tap again to finish.</string>
+    <string name="mode_desc_hold">Press and hold the button while speaking, then release to finish.</string>
+
+    <string name="settings_section_connection">Connection</string>
+    <string name="settings_auto_connect">Auto-connect when app opens</string>
+    <string name="settings_keep_awake">Keep screen awake while connected</string>
 
     <string name="usb_banner_title">USB Low-Latency Setup</string>
     <string name="usb_banner_need_dev_options">Enable Developer Options to use low-latency USB mode (Wi-Fi still works)</string>
@@ -36,22 +63,24 @@
     <string name="usb_banner_btn_enable_usb">Enable USB Debugging</string>
     <string name="usb_banner_adb_timeout_tip">Tip: Turn on \'Disable ADB authorization timeout\' so USB stays paired past 7 days</string>
     <string name="usb_banner_btn_open_setting">Open Setting</string>
+    <string name="usb_ready_summary">USB Debugging is enabled and ready for plug-and-play mode.</string>
     <string name="action_dismiss">Dismiss</string>
 
-    <string name="settings_header">Settings</string>
+    <string name="settings_section_audio_network">Audio &amp; Network</string>
     <string name="settings_audio_source">Audio Source</string>
     <string name="audio_source_voice_recognition">Voice Recognition (Recommended)</string>
     <string name="audio_source_voice_communication">Voice Communication (Noise Suppression)</string>
     <string name="audio_source_unprocessed">Unprocessed (Raw Mic)</string>
     <string name="settings_pin_hint">Optional PIN (leave empty if none)</string>
     <string name="settings_manual_ip_hint">Optional Manual PC IP (empty = auto-discover)</string>
-    <string name="settings_keep_awake">Keep screen awake while connected</string>
     <string name="settings_usb_debug_shortcut">USB Debugging Settings</string>
+    <string name="settings_open_setup">Open First-Time Setup Guide</string>
     <string name="settings_check_updates">Check for App Updates</string>
     <string name="version_footer">Version %1$s</string>
 
     <string name="notif_streaming_usb">Streaming via USB</string>
     <string name="notif_streaming_wifi">Streaming via Wi-Fi</string>
+    <string name="notif_dictating">Dictating to Handy…</string>
     <string name="notif_muted">Microphone Muted</string>
     <string name="notif_searching">Searching for Handy PC…</string>
     <string name="notif_subtitle_waiting">Waiting for Handy on USB or Wi-Fi</string>
@@ -63,4 +92,8 @@
     <string name="action_download_apk">Download Update</string>
     <string name="update_up_to_date">You are already on the latest version (v%1$s).</string>
     <string name="update_check_failed">Update check failed: %1$s</string>
+
+    <string name="cd_settings">Settings</string>
+    <string name="cd_mute">Toggle microphone mute</string>
+    <string name="cd_dictate">Dictate</string>
 </resources>

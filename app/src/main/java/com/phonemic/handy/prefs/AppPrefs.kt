@@ -53,6 +53,14 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_DISMISSED_ADB_TIMEOUT_TIP, false)
         set(value) = prefs.edit().putBoolean(KEY_DISMISSED_ADB_TIMEOUT_TIP, value).apply()
 
+    var hasCompletedSetup: Boolean
+        get() = prefs.getBoolean(KEY_HAS_COMPLETED_SETUP, false)
+        set(value) = prefs.edit().putBoolean(KEY_HAS_COMPLETED_SETUP, value).apply()
+
+    var autoConnect: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CONNECT, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_CONNECT, value).apply()
+
     companion object {
         private const val PREFS_NAME = "phone_mic_prefs"
         private const val KEY_AUDIO_SOURCE = "audio_source"
@@ -61,5 +69,7 @@ class AppPrefs(context: Context) {
         private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
         private const val KEY_DICTATION_MODE = "dictation_mode"
         private const val KEY_DISMISSED_ADB_TIMEOUT_TIP = "dismissed_adb_timeout_tip"
+        private const val KEY_HAS_COMPLETED_SETUP = "has_completed_setup"
+        private const val KEY_AUTO_CONNECT = "auto_connect"
     }
 }
