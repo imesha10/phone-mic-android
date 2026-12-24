@@ -41,19 +41,26 @@ data class ConnectionSnapshot(
 
 /**
  * Manages USB-priority (`127.0.0.1:55123`) and LAN Wi-Fi (UDP `55124` auto-discovery
- * + TCP `55123`) connections with 1 s PING/PONG heartbeat, 3.5 s dead-peer watchdog,
- * seamless Wi-Fi -> USB upgrade, and fast USB -> Wi-Fi failover.
+ * + TCP `55123`) connections with:
+ * - Decoupled non-blocking [OutboundSpool] so `AudioCaptureEngine` never stalls on TCP writes.
+ * - Dedicated single-writer + non-blocking reader/watchdog threads per connection so the
+ *   3.5 s dead-peer detector can never deadlock on a full TCP send buffer.
+ * - Up to 12 s of protected dictation audio buffering and idempotent control-command
+ *   resync across Wi-Fi stutters, brief disconnects, and live Wi-Fi <-> USB failover.
  */
 class TransportManager(
     private val context: Context,
     private val prefs: AppPrefs,
     private val isMutedProvider: () -> Boolean,
+    private val isDictatingProvider: () -> Boolean = { false },
+    private val onControlDelivered: (String) -> Unit = {},
     private val onStateChanged: (ConnectionSnapshot) -> Unit
 ) {
     private val running = AtomicBoolean(false)
     private val upgradingToUsb = AtomicBoolean(false)
     private val nextConnId = AtomicLong(1L)
     private val activeConnRef = AtomicReference<ActiveConnection?>(null)
+    private val outboundSpool = OutboundSpool()
 
     @Volatile
     private var lastKnownWifiHost: String? = null
@@ -74,30 +81,29 @@ class TransportManager(
         val transport: ConnectionTransport,
         val hostName: String
     ) {
-        val writeLock = Any()
         val closed = AtomicBoolean(false)
         val lastRxMs = AtomicLong(SystemClock.elapsedRealtime())
-
-        fun sendFrame(type: Byte, payload: ByteArray, offset: Int = 0, length: Int = payload.size): Boolean {
-            if (closed.get()) return false
-            return try {
-                synchronized(writeLock) {
-                    if (closed.get()) return false
-                    Protocol.writeFrame(output, type, payload, offset, length)
-                }
-                true
-            } catch (e: IOException) {
-                Log.d(TAG, "Connection #$id write failed (${e.message})")
-                handleConnectionLost(this)
-                false
-            }
-        }
+        val pendingPongPayload = AtomicReference<ByteArray?>(null)
+        @Volatile
+        var writerThread: Thread? = null
 
         fun closeQuietly() {
             if (closed.compareAndSet(false, true)) {
                 try {
                     socket.close()
                 } catch (_: Exception) {
+                }
+                outboundSpool.wake()
+            }
+        }
+
+        fun joinWriterBriefly(timeoutMs: Long) {
+            val t = writerThread
+            if (t != null && t !== Thread.currentThread()) {
+                try {
+                    t.join(timeoutMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
                 }
             }
         }
@@ -113,6 +119,7 @@ class TransportManager(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        outboundSpool.clearAll()
         activeConnRef.getAndSet(null)?.closeQuietly()
         disconnectLatch.countDown()
         coordinatorThread?.interrupt()
@@ -120,15 +127,29 @@ class TransportManager(
         onStateChanged(ConnectionSnapshot(false, ConnectionTransport.NONE, ""))
     }
 
-    fun sendAudioPcm(bytes: ByteArray, length: Int) {
-        val conn = activeConnRef.get() ?: return
-        conn.sendFrame(Protocol.FRAME_AUDIO_PCM, bytes, 0, length)
+    /**
+     * Non-blocking O(1) enqueue of a 20 ms PCM frame copy. Never touches the
+     * network socket on the audio capture thread.
+     */
+    fun enqueueAudioPcm(bytes: ByteArray, length: Int, protect: Boolean) {
+        val copy = if (length == bytes.size) bytes.copyOf() else bytes.copyOf(length)
+        outboundSpool.enqueueAudio(copy, protect)
     }
 
-    fun sendControl(cmd: String): Boolean {
-        val conn = activeConnRef.get() ?: return false
-        return conn.sendFrame(Protocol.FRAME_CONTROL, Protocol.buildControlPayload(cmd))
+    /**
+     * Enqueues a control command strictly ordered relative to queued audio frames.
+     */
+    fun enqueueControl(cmd: String, protect: Boolean = true) {
+        outboundSpool.enqueueControl(cmd, protect)
     }
+
+    fun clearProtectedSpool() {
+        outboundSpool.clearProtectedTake()
+    }
+
+    fun bufferedProtectedAudioMs(): Int = outboundSpool.bufferedProtectedAudioMs()
+
+    fun hasProtectedSpool(): Boolean = outboundSpool.hasProtectedData()
 
     /**
      * Triggers an asynchronous USB upgrade probe if we are currently on Wi-Fi
@@ -345,31 +366,47 @@ class TransportManager(
         disconnectLatch = CountDownLatch(1)
         val previous = activeConnRef.getAndSet(newConn)
 
+        // Shut down any superseded socket first and let its writer thread
+        // requeue any in-flight protected frame before starting the new writer,
+        // guaranteeing strict in-order zero-gap failover (e.g. Wi-Fi -> USB).
+        if (previous != null) {
+            previous.closeQuietly()
+            previous.joinWriterBriefly(150)
+        }
+
         if (isMutedProvider()) {
-            newConn.sendFrame(Protocol.FRAME_CONTROL, Protocol.buildControlPayload(Protocol.CMD_MUTE))
+            try {
+                Protocol.writeFrame(
+                    newConn.output,
+                    Protocol.FRAME_CONTROL,
+                    Protocol.buildControlPayload(Protocol.CMD_MUTE)
+                )
+            } catch (e: IOException) {
+                Log.d(TAG, "Failed to send initial mute on #${newConn.id}: ${e.message}")
+                handleConnectionLost(newConn)
+                return
+            }
+        } else {
+            outboundSpool.prepareForReconnect(isActivelyDictating = isDictatingProvider())
         }
 
         Log.i(TAG, "Connected #${newConn.id} via ${newConn.transport} to ${newConn.hostName}")
         onStateChanged(ConnectionSnapshot(true, newConn.transport, newConn.hostName))
 
-        startReaderAndHeartbeat(newConn)
-
-        // Close any previous connection cleanly after the new stream is live.
-        previous?.closeQuietly()
+        startReaderWatchdog(newConn)
+        startWriterLoop(newConn)
     }
 
-    private fun startReaderAndHeartbeat(conn: ActiveConnection) {
+    /**
+     * Dedicated reader + dead-peer watchdog thread. Never writes to the socket
+     * or acquires any write lock, so even if the kernel TCP send buffer fills up
+     * during a Wi-Fi stall, the 3.5 s timeout still fires reliably and closes the
+     * dead socket to unblock the writer thread.
+     */
+    private fun startReaderWatchdog(conn: ActiveConnection) {
         Thread({
-            var lastPingSentMs = SystemClock.elapsedRealtime()
             while (running.get() && !conn.closed.get() && activeConnRef.get()?.id == conn.id) {
                 val now = SystemClock.elapsedRealtime()
-                if (now - lastPingSentMs >= PING_INTERVAL_MS) {
-                    if (!conn.sendFrame(Protocol.FRAME_PING, Protocol.encodeTimestampBe(System.currentTimeMillis()))) {
-                        break
-                    }
-                    lastPingSentMs = now
-                }
-
                 if (now - conn.lastRxMs.get() >= DEAD_PEER_TIMEOUT_MS) {
                     Log.w(TAG, "Connection #${conn.id} timed out (no pong/data for ${DEAD_PEER_TIMEOUT_MS}ms)")
                     handleConnectionLost(conn)
@@ -381,10 +418,11 @@ class TransportManager(
                     conn.lastRxMs.set(SystemClock.elapsedRealtime())
                     when (frame.type) {
                         Protocol.FRAME_PING -> {
-                            conn.sendFrame(Protocol.FRAME_PONG, frame.payload)
+                            conn.pendingPongPayload.set(frame.payload)
+                            outboundSpool.wake()
                         }
                         Protocol.FRAME_PONG -> {
-                            // lastRxMs already updated.
+                            // lastRxMs already refreshed above.
                         }
                         Protocol.FRAME_CONTROL -> {
                             val cmd = Protocol.parseControlCmd(frame.payload)
@@ -395,7 +433,7 @@ class TransportManager(
                         }
                     }
                 } catch (_: SocketTimeoutException) {
-                    // Normal poll timeout so we can check heartbeat timers.
+                    // Normal 250 ms poll timeout so watchdog timer stays responsive.
                 } catch (e: IOException) {
                     if (!conn.closed.get()) {
                         Log.d(TAG, "Connection #${conn.id} closed: ${e.message}")
@@ -406,6 +444,79 @@ class TransportManager(
             }
             conn.closeQuietly()
         }, "phone-mic-reader-${conn.id}").start()
+    }
+
+    /**
+     * Single dedicated writer thread owning `conn.output`. Drains PING/PONG,
+     * ordered control commands, and PCM frames (including full outage bursts).
+     */
+    private fun startWriterLoop(conn: ActiveConnection) {
+        val thread = Thread({
+            var lastPingSentMs = SystemClock.elapsedRealtime()
+            while (running.get() && !conn.closed.get() && activeConnRef.get()?.id == conn.id) {
+                try {
+                    val pongPayload = conn.pendingPongPayload.getAndSet(null)
+                    if (pongPayload != null) {
+                        Protocol.writeFrame(conn.output, Protocol.FRAME_PONG, pongPayload)
+                    }
+
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastPingSentMs >= PING_INTERVAL_MS) {
+                        Protocol.writeFrame(
+                            conn.output,
+                            Protocol.FRAME_PING,
+                            Protocol.encodeTimestampBe(System.currentTimeMillis())
+                        )
+                        lastPingSentMs = now
+                    }
+
+                    val packet = try {
+                        outboundSpool.takeNext(WRITER_POLL_MS)
+                    } catch (_: InterruptedException) {
+                        break
+                    } ?: continue
+
+                    if (conn.closed.get() || activeConnRef.get()?.id != conn.id) {
+                        outboundSpool.requeueFront(packet)
+                        break
+                    }
+
+                    try {
+                        when (packet) {
+                            is OutboundPacket.Audio -> {
+                                Protocol.writeFrame(conn.output, Protocol.FRAME_AUDIO_PCM, packet.bytes)
+                            }
+                            is OutboundPacket.Control -> {
+                                Protocol.writeFrame(
+                                    conn.output,
+                                    Protocol.FRAME_CONTROL,
+                                    Protocol.buildControlPayload(packet.cmd)
+                                )
+                                onControlDelivered(packet.cmd)
+                                // When replaying an offline-completed take all at once,
+                                // give Handy's coordinator a brief moment to open the
+                                // recorder before a queued stop immediately follows.
+                                if (packet.cmd == Protocol.CMD_TRIGGER_START && outboundSpool.hasPendingStop()) {
+                                    sleepInterruptible(40L)
+                                }
+                            }
+                        }
+                    } catch (e: IOException) {
+                        outboundSpool.requeueFront(packet)
+                        throw e
+                    }
+                } catch (e: IOException) {
+                    if (!conn.closed.get()) {
+                        Log.d(TAG, "Connection #${conn.id} write failed: ${e.message}")
+                        handleConnectionLost(conn)
+                    }
+                    break
+                }
+            }
+            conn.closeQuietly()
+        }, "phone-mic-writer-${conn.id}")
+        conn.writerThread = thread
+        thread.start()
     }
 
     private fun handleConnectionLost(conn: ActiveConnection) {
@@ -529,6 +640,7 @@ class TransportManager(
         private const val WIFI_CONNECT_TIMEOUT_MS = 2_000
         private const val HANDSHAKE_TIMEOUT_MS = 3_000
         private const val READ_POLL_TIMEOUT_MS = 250
+        private const val WRITER_POLL_MS = 100L
         private const val PING_INTERVAL_MS = 1_000L
         private const val DEAD_PEER_TIMEOUT_MS = 3_500L
         private const val DISCOVERY_INTERVAL_MS = 1_500L

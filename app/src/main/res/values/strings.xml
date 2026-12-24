@@ -15,6 +15,8 @@
     <string name="studio_state_listening">Listening</string>
     <string name="studio_state_whispering">Whispering</string>
     <string name="studio_state_finishing">Finishing…</string>
+    <string name="studio_state_buffering">Reconnecting · Saving</string>
+    <string name="studio_state_syncing">Syncing audio…</string>
     <string name="studio_state_ready">Ready</string>
     <string name="studio_state_muted">Mic Muted</string>
     <string name="studio_state_searching">Searching for Handy…</string>
@@ -22,6 +24,8 @@
 
     <string name="studio_sub_connected">%1$s · 48 kHz %2$s</string>
     <string name="studio_sub_connected_whisper">%1$s · Whisper Boost (+%2$d dB)</string>
+    <string name="studio_sub_buffering">Buffering %1$ss locally — keep speaking</string>
+    <string name="studio_sub_syncing">Reconnecting to send %1$ss of saved speech</string>
     <string name="studio_sub_muted">Tap the mic button to unmute</string>
     <string name="studio_sub_searching">Looking for Handy on USB or Wi-Fi</string>
     <string name="studio_sub_disconnected">Tap the button below to connect</string>
@@ -37,6 +41,7 @@
     <string name="orb_hint_finishing_hold">Capturing tail · hold to continue</string>
     <string name="orb_hint_connect">Tap to connect</string>
     <string name="orb_hint_connecting">Connecting to PC…</string>
+    <string name="orb_hint_syncing">Reconnecting to sync…</string>
     <string name="orb_hint_unmute">Tap to unmute</string>
 
     <string name="setup_title">Set Up Your Phone Mic</string>
@@ -137,11 +142,14 @@
     <string name="notif_streaming_wifi">Streaming via Wi-Fi</string>
     <string name="notif_dictating">Dictating to Handy…</string>
     <string name="notif_finishing">Finishing dictation…</string>
+    <string name="notif_buffering_offline">Reconnecting · Saving speech…</string>
     <string name="notif_muted">Microphone Muted</string>
     <string name="notif_searching">Searching for Handy PC…</string>
     <string name="notif_subtitle_waiting">Waiting for Handy on USB or Wi-Fi</string>
+    <string name="notif_subtitle_buffering">Buffering speech locally until PC reconnects</string>
 
     <string name="error_mic_permission_required">Microphone permission is required to stream audio to Handy.</string>
+    <string name="error_offline_sync_timeout">Connection lost — couldn\'t reach PC within 15s.</string>
     <string name="error_open_browser">Unable to open download link in browser.</string>
     <string name="update_dialog_title">Update Available</string>
     <string name="update_dialog_body">Version %1$s is available (installed: %2$s).</string>

@@ -231,7 +231,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 requestPermissionsAndConnect()
                 return@setOnClickListener
             }
-            if (!state.isConnected) return@setOnClickListener
+            if (!state.isConnected && !state.isDictating) return@setOnClickListener
             if (state.isMuted) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 sendServiceAction(MicStreamService.ACTION_TOGGLE_MUTE)
@@ -246,11 +246,17 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
 
         binding.btnHeroDictate.setOnTouchListener { view, event ->
             val state = MicStreamService.uiState.value
-            if (!state.isConnected || state.isMuted || prefs.dictationMode != DictationMode.HOLD_TO_TALK) {
+            val canInteract = (state.isConnected || state.isDictating || holdingDictate) &&
+                !state.isMuted &&
+                prefs.dictationMode == DictationMode.HOLD_TO_TALK
+            if (!canInteract) {
                 return@setOnTouchListener false
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (!state.isConnected && !state.isDictating) {
+                        return@setOnTouchListener false
+                    }
                     holdingDictate = true
                     view.isPressed = true
                     view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(85).start()
@@ -484,18 +490,18 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         // 4. Center Waveform, Backdrop & State Header
         val waveformMode = when {
             !state.isActive -> WaveformMode.DISCONNECTED
-            !state.isConnected -> WaveformMode.SEARCHING
             state.isMuted -> WaveformMode.MUTED
             state.isDictating -> WaveformMode.ACTIVE
+            !state.isConnected -> WaveformMode.SEARCHING
             else -> WaveformMode.READY
         }
         binding.voiceWaveform.setWhisperMode(whisperOn)
         binding.voiceWaveform.setMode(waveformMode)
         binding.orbHalo.setWhisperMode(whisperOn)
         binding.orbHalo.setOrbState(
-            connected = state.isConnected && !state.isMuted,
-            active = state.isConnected && !state.isMuted && state.isDictating,
-            searching = state.isActive && !state.isConnected
+            connected = (state.isConnected || state.isDictating) && !state.isMuted,
+            active = !state.isMuted && state.isDictating,
+            searching = state.isActive && !state.isConnected && !state.isDictating
         )
         binding.studioBackdrop.setVisualState(
             isDictating = waveformMode == WaveformMode.ACTIVE,
@@ -509,26 +515,31 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         }
         val pcName = state.hostName.ifBlank { "Handy PC" }
         val gainDbInt = prefs.whisperConfig.gainDb.toInt()
+        val bufferedSecStr = String.format(Locale.US, "%.1f", state.bufferedAudioMs / 1000f)
 
         when (waveformMode) {
             WaveformMode.ACTIVE -> {
                 binding.viewRecordingDot.visibility = View.VISIBLE
                 binding.tvStudioState.setText(
                     when {
+                        state.isBufferingOffline && !state.isConnected -> R.string.studio_state_buffering
                         state.isFinishing -> R.string.studio_state_finishing
                         whisperOn -> R.string.studio_state_whispering
                         else -> R.string.studio_state_listening
                     }
                 )
-                binding.tvStudioSubtitle.text = if (whisperOn) {
-                    getString(R.string.studio_sub_connected_whisper, pcName, gainDbInt)
-                } else {
-                    getString(R.string.studio_sub_connected, pcName, transportText)
+                binding.tvStudioSubtitle.text = when {
+                    state.isBufferingOffline && !state.isConnected ->
+                        getString(R.string.studio_sub_buffering, bufferedSecStr)
+                    whisperOn -> getString(R.string.studio_sub_connected_whisper, pcName, gainDbInt)
+                    else -> getString(R.string.studio_sub_connected, pcName, transportText)
                 }
             }
             WaveformMode.READY -> {
                 binding.viewRecordingDot.visibility = View.GONE
-                binding.tvStudioState.setText(R.string.studio_state_ready)
+                binding.tvStudioState.setText(
+                    if (state.isBufferingOffline) R.string.studio_state_syncing else R.string.studio_state_ready
+                )
                 binding.tvStudioSubtitle.text = if (whisperOn) {
                     getString(R.string.studio_sub_connected_whisper, pcName, gainDbInt)
                 } else {
@@ -542,8 +553,13 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             }
             WaveformMode.SEARCHING -> {
                 binding.viewRecordingDot.visibility = View.GONE
-                binding.tvStudioState.setText(R.string.studio_state_searching)
-                binding.tvStudioSubtitle.text = state.errorMessage ?: getString(R.string.studio_sub_searching)
+                if (state.isBufferingOffline && state.bufferedAudioMs > 0) {
+                    binding.tvStudioState.setText(R.string.studio_state_syncing)
+                    binding.tvStudioSubtitle.text = getString(R.string.studio_sub_syncing, bufferedSecStr)
+                } else {
+                    binding.tvStudioState.setText(R.string.studio_state_searching)
+                    binding.tvStudioSubtitle.text = state.errorMessage ?: getString(R.string.studio_sub_searching)
+                }
             }
             WaveformMode.DISCONNECTED -> {
                 binding.viewRecordingDot.visibility = View.GONE
@@ -577,12 +593,14 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 binding.ivHeroIcon.setColorFilter(palette.textPrimary)
                 binding.tvOrbHint.setText(R.string.orb_hint_connect)
             }
-            !state.isConnected -> {
+            !state.isConnected && !state.isDictating -> {
                 binding.btnHeroDictate.isEnabled = false
                 applyOrbGradient(palette.glassSurface, palette.glassSurface, palette.glassBorder)
                 binding.ivHeroIcon.setImageResource(R.drawable.ic_wifi)
                 binding.ivHeroIcon.setColorFilter(palette.textSecondary)
-                binding.tvOrbHint.setText(R.string.orb_hint_connecting)
+                binding.tvOrbHint.setText(
+                    if (state.isBufferingOffline) R.string.orb_hint_syncing else R.string.orb_hint_connecting
+                )
             }
             state.isMuted -> {
                 binding.btnHeroDictate.isEnabled = true

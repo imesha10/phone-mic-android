@@ -4,6 +4,8 @@ import com.phonemic.handy.audio.AudioCaptureEngine
 import com.phonemic.handy.audio.WhisperConfig
 import com.phonemic.handy.audio.WhisperDspProcessor
 import com.phonemic.handy.audio.WhisperPreset
+import com.phonemic.handy.net.OutboundPacket
+import com.phonemic.handy.net.OutboundSpool
 import com.phonemic.handy.protocol.Protocol
 import kotlin.math.PI
 import kotlin.math.sin
@@ -152,5 +154,45 @@ class ProtocolTest {
         val silentTel = dsp.processFrame(silent, silent.size, cfg, applyToPcm = true, seq = 99L)
         assertEquals(0f, AudioCaptureEngine.computeNormalizedRms(silent, silent.size), 1e-6f)
         assertTrue(!silentTel.gateOpen)
+    }
+
+    @Test
+    fun outboundSpoolPreservesProtectedTakeAndOrdersControlsAcrossReconnect() {
+        val spool = OutboundSpool(idleMaxAudioFrames = 4, protectedMaxAudioFrames = 100)
+
+        // 1. Idle audio trims tightly to 4 frames (80 ms).
+        repeat(10) { idx ->
+            spool.enqueueAudio(byteArrayOf(idx.toByte()), protect = false)
+        }
+        assertEquals(0, spool.bufferedProtectedAudioMs())
+
+        // 2. Protected dictation audio + trailing stop survive alongside idle audio.
+        repeat(6) { idx ->
+            spool.enqueueAudio(byteArrayOf((100 + idx).toByte()), protect = true)
+        }
+        spool.enqueueControl(Protocol.CMD_TRIGGER_STOP, protect = true)
+        assertEquals(6 * Protocol.FRAME_DURATION_MS, spool.bufferedProtectedAudioMs())
+        assertTrue(spool.hasProtectedData())
+        assertTrue(spool.hasPendingStop())
+
+        // 3. Prepare for reconnect: strips stale idle frames and prepends idempotent trigger_start.
+        spool.prepareForReconnect(isActivelyDictating = false)
+
+        val first = spool.takeNext(0L)
+        assertTrue(first is OutboundPacket.Control && first.cmd == Protocol.CMD_TRIGGER_START)
+
+        // Simulate write failure on first audio frame -> requeueFront preserves exact order!
+        val frame0 = spool.takeNext(0L) as OutboundPacket.Audio
+        assertEquals(100.toByte(), frame0.bytes[0])
+        spool.requeueFront(frame0)
+
+        val replayed = (0 until 6).map { (spool.takeNext(0L) as OutboundPacket.Audio).bytes[0].toInt() }
+        assertEquals(listOf(100, 101, 102, 103, 104, 105), replayed)
+
+        val stop = spool.takeNext(0L)
+        assertTrue(stop is OutboundPacket.Control && stop.cmd == Protocol.CMD_TRIGGER_STOP)
+        assertNull(spool.takeNext(0L))
+        assertEquals(0, spool.bufferedProtectedAudioMs())
+        assertTrue(!spool.hasProtectedData())
     }
 }
