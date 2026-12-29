@@ -65,6 +65,16 @@
     <string name="mode_desc_tap">Tap the button once to start dictating and tap again to finish.</string>
     <string name="mode_desc_hold">Press and hold the button while speaking, then release to finish.</string>
 
+    <string name="settings_orb_position_title">Dictation Button Height</string>
+    <string name="orb_pos_low">Low</string>
+    <string name="orb_pos_mid">Mid</string>
+    <string name="orb_pos_optimal">Optimal</string>
+    <string name="orb_pos_high">High</string>
+    <string name="orb_pos_desc_low">Classic bottom placement (~21% height) — closest to the bottom bezel.</string>
+    <string name="orb_pos_desc_mid">Slightly raised (~28% height) — sits just above the fingerprint sensor zone.</string>
+    <string name="orb_pos_desc_optimal">Recommended for Galaxy S23 (~35% height) — rests naturally under your thumb with zero downward curl.</string>
+    <string name="orb_pos_desc_high">Lower-center screen (~42% height) — great for larger hands or gripping higher up the phone.</string>
+
     <string name="settings_stop_delay_title">End-of-Recording Delay</string>
     <string name="settings_stop_delay_desc">Keeps recording briefly after you release or tap stop so trailing words never get cut off.</string>
     <string name="stop_delay_off">Off (0.0 s)</string>

@@ -11,6 +11,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.transition.ChangeBounds
+import android.transition.TransitionManager
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -35,6 +37,8 @@ import com.phonemic.handy.databinding.ActivityMainBinding
 import com.phonemic.handy.net.TransportManager
 import com.phonemic.handy.prefs.AppPrefs
 import com.phonemic.handy.prefs.DictationMode
+import com.phonemic.handy.prefs.OrbPlacementCalculator
+import com.phonemic.handy.prefs.OrbPositionOption
 import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.service.ServiceUiState
@@ -63,6 +67,8 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     private var userDisconnectedThisSession = false
     private var holdingDictate = false
     private var currentSetupBannerState = UsbSetupBannerState.ALL_READY
+    private var lastTopInsetPx = 0
+    private var lastBottomInsetPx = 0
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -92,6 +98,8 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         applySystemBarInsets()
         setupStudioControls()
         setupOnboardingControls()
+        setupOrbPlacementLayout()
+        applyOrbPlacement(animate = false)
         applyThemePalette(currentPalette)
         observeServiceAndAudio()
         startDictationTimerLoop()
@@ -129,13 +137,64 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     private fun applySystemBarInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.contentInsetsHost) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            lastTopInsetPx = bars.top
+            lastBottomInsetPx = bars.bottom
             view.updatePadding(
                 left = bars.left,
                 top = bars.top,
                 right = bars.right,
                 bottom = bars.bottom
             )
+            applyOrbPlacement(animate = false)
             insets
+        }
+    }
+
+    private fun setupOrbPlacementLayout() {
+        binding.layoutStudio.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                binding.layoutStudio.post { applyOrbPlacement(animate = false) }
+            }
+        }
+        binding.studioTopBar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                binding.layoutStudio.post { applyOrbPlacement(animate = false) }
+            }
+        }
+    }
+
+    private fun applyOrbPlacement(animate: Boolean) {
+        val density = resources.displayMetrics.density
+        val contentHeightPx = binding.layoutStudio.height.takeIf { it > 0 }
+            ?: (resources.displayMetrics.heightPixels - lastTopInsetPx - lastBottomInsetPx).coerceAtLeast(1)
+        val topBarHeightPx = binding.studioTopBar.height.takeIf { it > 0 }
+            ?: (68f * density).toInt()
+
+        val metrics = OrbPlacementCalculator.compute(
+            option = prefs.orbPosition,
+            contentHeightPx = contentHeightPx,
+            topInsetPx = lastTopInsetPx,
+            bottomInsetPx = lastBottomInsetPx,
+            topBarHeightPx = topBarHeightPx,
+            density = density
+        )
+
+        val currentPad = binding.studioBottomStage.paddingBottom
+        val waveLp = binding.voiceWaveform.layoutParams
+        val changed = currentPad != metrics.bottomPaddingPx || waveLp.height != metrics.waveformHeightPx
+        if (!changed) return
+
+        if (animate && binding.layoutStudio.isLaidOut) {
+            TransitionManager.beginDelayedTransition(
+                binding.layoutStudio,
+                ChangeBounds().apply { duration = 220L }
+            )
+        }
+
+        binding.studioBottomStage.updatePadding(bottom = metrics.bottomPaddingPx)
+        if (waveLp.height != metrics.waveformHeightPx) {
+            waveLp.height = metrics.waveformHeightPx
+            binding.voiceWaveform.layoutParams = waveLp
         }
     }
 
@@ -821,6 +880,10 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     override fun onDictationModeChanged(mode: DictationMode) {
         val state = MicStreamService.uiState.value
         renderHeroOrb(state, effectiveWhisperMode(state))
+    }
+
+    override fun onOrbPositionChanged(option: OrbPositionOption) {
+        applyOrbPlacement(animate = true)
     }
 
     override fun onWhisperModeToggledFromSettings(enabled: Boolean) {

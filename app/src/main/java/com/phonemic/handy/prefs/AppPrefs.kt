@@ -29,6 +29,86 @@ enum class DictationMode(val key: String) {
     }
 }
 
+/**
+ * Ergonomic vertical placement presets for the Hero Dictate Orb, defined as the
+ * target center height of the orb from the physical bottom edge of the display.
+ *
+ * Calibrated for Samsung Galaxy S23 (6.1", 146.3 mm tall, 19.5:9) and modern
+ * one-handed Android phones:
+ * - LOW (~20.5%): Classic v1.5.0 bottom-edge placement.
+ * - MID (~27.5%): Mild lift just above the ultrasonic fingerprint zone.
+ * - OPTIMAL (~34.5%): Default — natural zero-curl one-handed thumb resting arc.
+ * - HIGH (~41.5%): Lower-center screen (Hoober center-accuracy zone) for larger hands / higher grip.
+ */
+enum class OrbPositionOption(val key: String, val centerHeightFraction: Float) {
+    LOW("low", 0.205f),
+    MID("mid", 0.275f),
+    OPTIMAL("optimal", 0.345f),
+    HIGH("high", 0.415f);
+
+    companion object {
+        fun fromKey(key: String?): OrbPositionOption {
+            return entries.firstOrNull { it.key == key } ?: OPTIMAL
+        }
+    }
+}
+
+data class OrbPlacementMetrics(
+    val bottomPaddingPx: Int,
+    val waveformHeightPx: Int
+)
+
+object OrbPlacementCalculator {
+    private const val MIN_BOTTOM_PADDING_DP = 16f
+    private const val CLASSIC_LOW_PADDING_DP = 24f
+    private const val ORB_CENTER_FROM_BOTTOM_STAGE_END_DP = 112f // Half of 224 dp halo FrameLayout
+    private const val BOTTOM_STAGE_INTRINSIC_HEIGHT_DP = 256f // Whisper pill + halo + overlapping hint
+    private const val CENTER_STAGE_CHROME_DP = 76f // Title + subtitle + margins around waveform
+    private const val MIN_WAVEFORM_HEIGHT_DP = 112f
+    private const val MAX_WAVEFORM_HEIGHT_DP = 244f
+
+    fun compute(
+        option: OrbPositionOption,
+        contentHeightPx: Int,
+        topInsetPx: Int,
+        bottomInsetPx: Int,
+        topBarHeightPx: Int,
+        density: Float
+    ): OrbPlacementMetrics {
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val minPadPx = (MIN_BOTTOM_PADDING_DP * safeDensity).toInt()
+        val classicPadPx = (CLASSIC_LOW_PADDING_DP * safeDensity).toInt()
+        val orbOffsetPx = ORB_CENTER_FROM_BOTTOM_STAGE_END_DP * safeDensity
+        val bottomIntrinsicPx = (BOTTOM_STAGE_INTRINSIC_HEIGHT_DP * safeDensity).toInt()
+        val centerChromePx = (CENTER_STAGE_CHROME_DP * safeDensity).toInt()
+        val minWavePx = (MIN_WAVEFORM_HEIGHT_DP * safeDensity).toInt()
+        val maxWavePx = (MAX_WAVEFORM_HEIGHT_DP * safeDensity).toInt()
+
+        val totalScreenHeightPx = (contentHeightPx + topInsetPx + bottomInsetPx).coerceAtLeast(contentHeightPx)
+        val availableBelowTopBarPx = (contentHeightPx - topBarHeightPx).coerceAtLeast(0)
+        val maxSafePadPx = (availableBelowTopBarPx - bottomIntrinsicPx - centerChromePx - minWavePx)
+            .coerceAtLeast(minPadPx)
+
+        val desiredPadPx = if (option == OrbPositionOption.LOW) {
+            classicPadPx
+        } else {
+            val targetOrbCenterFromPhysicalBottomPx = totalScreenHeightPx * option.centerHeightFraction
+            (targetOrbCenterFromPhysicalBottomPx - bottomInsetPx - orbOffsetPx).toInt()
+        }
+
+        val bottomPaddingPx = desiredPadPx.coerceIn(minPadPx, maxSafePadPx)
+        val remainingForCenterStagePx = (availableBelowTopBarPx - bottomIntrinsicPx - bottomPaddingPx)
+            .coerceAtLeast(0)
+        val waveformHeightPx = (remainingForCenterStagePx - centerChromePx)
+            .coerceIn(minWavePx, maxWavePx)
+
+        return OrbPlacementMetrics(
+            bottomPaddingPx = bottomPaddingPx,
+            waveformHeightPx = waveformHeightPx
+        )
+    }
+}
+
 class AppPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -51,6 +131,10 @@ class AppPrefs(context: Context) {
     var dictationMode: DictationMode
         get() = DictationMode.fromKey(prefs.getString(KEY_DICTATION_MODE, null))
         set(value) = prefs.edit().putString(KEY_DICTATION_MODE, value.key).apply()
+
+    var orbPosition: OrbPositionOption
+        get() = OrbPositionOption.fromKey(prefs.getString(KEY_ORB_POSITION, null))
+        set(value) = prefs.edit().putString(KEY_ORB_POSITION, value.key).apply()
 
     /** Extra tail recording time (ms) after releasing Hold-to-Talk or tapping Stop (0..3000 ms). */
     var stopDelayMs: Int
@@ -130,6 +214,7 @@ class AppPrefs(context: Context) {
         private const val KEY_MANUAL_IP = "manual_ip"
         private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
         private const val KEY_DICTATION_MODE = "dictation_mode"
+        private const val KEY_ORB_POSITION = "orb_position"
         private const val KEY_STOP_DELAY_MS = "stop_delay_ms"
         private const val KEY_DISMISSED_ADB_TIMEOUT_TIP = "dismissed_adb_timeout_tip"
         private const val KEY_HAS_COMPLETED_SETUP = "has_completed_setup"

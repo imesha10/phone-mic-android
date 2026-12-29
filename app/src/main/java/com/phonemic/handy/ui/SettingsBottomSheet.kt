@@ -32,6 +32,7 @@ import com.phonemic.handy.net.TransportManager
 import com.phonemic.handy.prefs.AppPrefs
 import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.prefs.DictationMode
+import com.phonemic.handy.prefs.OrbPositionOption
 import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.usb.UsbSetupBannerState
@@ -43,6 +44,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
     interface Host {
         fun onThemePaletteChanged(palette: ThemePalette)
         fun onDictationModeChanged(mode: DictationMode)
+        fun onOrbPositionChanged(option: OrbPositionOption)
         fun onWhisperModeToggledFromSettings(enabled: Boolean)
         fun onOpenWhisperLabRequested()
         fun onConnectToggleRequested()
@@ -98,6 +100,29 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             prefs.dictationMode = mode
             updateModeDesc(mode)
             host?.onDictationModeChanged(mode)
+        }
+
+        // 2a. Ergonomic Dictation Button Height selector (Low / Mid / Optimal / High).
+        val initialOrbBtn = when (prefs.orbPosition) {
+            OrbPositionOption.LOW -> R.id.btnSheetOrbLow
+            OrbPositionOption.MID -> R.id.btnSheetOrbMid
+            OrbPositionOption.OPTIMAL -> R.id.btnSheetOrbOptimal
+            OrbPositionOption.HIGH -> R.id.btnSheetOrbHigh
+        }
+        binding.toggleSheetOrbPosition.check(initialOrbBtn)
+        updateOrbPositionDesc(prefs.orbPosition)
+
+        binding.toggleSheetOrbPosition.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val option = when (checkedId) {
+                R.id.btnSheetOrbLow -> OrbPositionOption.LOW
+                R.id.btnSheetOrbMid -> OrbPositionOption.MID
+                R.id.btnSheetOrbHigh -> OrbPositionOption.HIGH
+                else -> OrbPositionOption.OPTIMAL
+            }
+            prefs.orbPosition = option
+            updateOrbPositionDesc(option)
+            host?.onOrbPositionChanged(option)
         }
 
         // 2b. End-of-Recording Stop Delay slider (0.00 s .. 3.00 s in exact 0.25 s steps).
@@ -394,6 +419,17 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
     private fun updateModeDesc(mode: DictationMode) {
         binding.tvSheetModeDesc.setText(
             if (mode == DictationMode.HOLD_TO_TALK) R.string.mode_desc_hold else R.string.mode_desc_tap
+        )
+    }
+
+    private fun updateOrbPositionDesc(option: OrbPositionOption) {
+        binding.tvSheetOrbPosDesc.setText(
+            when (option) {
+                OrbPositionOption.LOW -> R.string.orb_pos_desc_low
+                OrbPositionOption.MID -> R.string.orb_pos_desc_mid
+                OrbPositionOption.OPTIMAL -> R.string.orb_pos_desc_optimal
+                OrbPositionOption.HIGH -> R.string.orb_pos_desc_high
+            }
         )
     }
 
