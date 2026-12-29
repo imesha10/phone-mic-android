@@ -21,6 +21,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
@@ -41,6 +42,8 @@ import com.phonemic.handy.prefs.DictationMode
 import com.phonemic.handy.prefs.OrbPlacementCalculator
 import com.phonemic.handy.prefs.OrbPositionOption
 import com.phonemic.handy.prefs.OrbSizeOption
+import com.phonemic.handy.prefs.StudioLayoutOption
+import com.phonemic.handy.prefs.WhisperDockMode
 import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.service.ServiceUiState
@@ -71,6 +74,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     private var currentSetupBannerState = UsbSetupBannerState.ALL_READY
     private var lastTopInsetPx = 0
     private var lastBottomInsetPx = 0
+    private var lastAppliedLayoutSig = ""
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -153,8 +157,8 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     }
 
     private fun setupOrbPlacementLayout() {
-        binding.layoutStudio.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-            if ((bottom - top) != (oldBottom - oldTop)) {
+        binding.layoutStudio.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if ((bottom - top) != (oldBottom - oldTop) || (right - left) != (oldRight - oldLeft)) {
                 binding.layoutStudio.post { applyOrbPlacement(animate = false) }
             }
         }
@@ -169,74 +173,146 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         val density = resources.displayMetrics.density
         val contentHeightPx = binding.layoutStudio.height.takeIf { it > 0 }
             ?: (resources.displayMetrics.heightPixels - lastTopInsetPx - lastBottomInsetPx).coerceAtLeast(1)
+        val contentWidthPx = binding.layoutStudio.width.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
         val topBarHeightPx = binding.studioTopBar.height.takeIf { it > 0 }
             ?: (68f * density).toInt()
+        val positionOption = prefs.orbPosition
         val sizeOption = prefs.orbSize
+        val layoutOption = prefs.studioLayout
 
         val metrics = OrbPlacementCalculator.compute(
-            option = prefs.orbPosition,
+            option = positionOption,
             sizeOption = sizeOption,
+            layoutOption = layoutOption,
             contentHeightPx = contentHeightPx,
+            contentWidthPx = contentWidthPx,
             topInsetPx = lastTopInsetPx,
             bottomInsetPx = lastBottomInsetPx,
             topBarHeightPx = topBarHeightPx,
             density = density
         )
 
-        val currentPad = binding.studioBottomStage.paddingBottom
-        val waveLp = binding.voiceWaveform.layoutParams
-        val haloLp = binding.orbHaloContainer.layoutParams
-        val orbLp = binding.btnHeroDictate.layoutParams
-        val iconLp = binding.ivHeroIcon.layoutParams
-        val whisperLp = binding.btnWhisperToggle.layoutParams as ViewGroup.MarginLayoutParams
-        val hintLp = binding.tvOrbHint.layoutParams as ViewGroup.MarginLayoutParams
-
-        val changed = currentPad != metrics.bottomPaddingPx ||
-            waveLp.height != metrics.waveformHeightPx ||
-            haloLp.width != metrics.haloSizePx ||
-            orbLp.width != metrics.orbDiameterPx ||
-            iconLp.width != metrics.iconSizePx ||
-            whisperLp.bottomMargin != metrics.whisperBottomMarginPx ||
-            hintLp.topMargin != metrics.hintTopMarginPx
-        if (!changed) return
+        val sig = "${layoutOption.key}:${positionOption.key}:${sizeOption.key}:${metrics.bottomPaddingPx}:${metrics.waveformHeightPx}:${metrics.whisperDockMode}:${metrics.orbDiameterPx}"
+        if (sig == lastAppliedLayoutSig) return
+        lastAppliedLayoutSig = sig
 
         if (animate && binding.layoutStudio.isLaidOut) {
             TransitionManager.beginDelayedTransition(
                 binding.layoutStudio,
-                ChangeBounds().apply { duration = 220L }
+                ChangeBounds().apply { duration = 240L }
             )
         }
 
-        binding.studioBottomStage.updatePadding(bottom = metrics.bottomPaddingPx)
-        if (waveLp.height != metrics.waveformHeightPx) {
-            waveLp.height = metrics.waveformHeightPx
-            binding.voiceWaveform.layoutParams = waveLp
-        }
+        // 1. Update inner orb/halo/icon/hint sizing cleanly.
+        val haloLp = binding.orbHaloContainer.layoutParams
         if (haloLp.width != metrics.haloSizePx || haloLp.height != metrics.haloSizePx) {
             haloLp.width = metrics.haloSizePx
             haloLp.height = metrics.haloSizePx
             binding.orbHaloContainer.layoutParams = haloLp
         }
+        val orbLp = binding.btnHeroDictate.layoutParams
         if (orbLp.width != metrics.orbDiameterPx || orbLp.height != metrics.orbDiameterPx) {
             orbLp.width = metrics.orbDiameterPx
             orbLp.height = metrics.orbDiameterPx
             binding.btnHeroDictate.layoutParams = orbLp
             binding.btnHeroDictate.radius = metrics.orbDiameterPx * 0.5f
         }
+        val iconLp = binding.ivHeroIcon.layoutParams
         if (iconLp.width != metrics.iconSizePx || iconLp.height != metrics.iconSizePx) {
             iconLp.width = metrics.iconSizePx
             iconLp.height = metrics.iconSizePx
             binding.ivHeroIcon.layoutParams = iconLp
         }
-        if (whisperLp.bottomMargin != metrics.whisperBottomMarginPx) {
-            whisperLp.bottomMargin = metrics.whisperBottomMarginPx
-            binding.btnWhisperToggle.layoutParams = whisperLp
-        }
+        val hintLp = binding.tvOrbHint.layoutParams as ViewGroup.MarginLayoutParams
         if (hintLp.topMargin != metrics.hintTopMarginPx) {
             hintLp.topMargin = metrics.hintTopMarginPx
             binding.tvOrbHint.layoutParams = hintLp
         }
         binding.orbHalo.setOrbDiameterDp(sizeOption.orbDiameterDp)
+        binding.voiceWaveform.setOrbFocusSpread(metrics.waveOrbSpread)
+
+        // 2. Apply ConstraintSet for the selected Studio Layout Mode.
+        val cs = ConstraintSet()
+        cs.clone(binding.layoutStudio)
+
+        // Clear dynamic vertical links on the 4 movable groups before re-binding.
+        cs.clear(R.id.studioStatusHeader, ConstraintSet.TOP)
+        cs.clear(R.id.studioStatusHeader, ConstraintSet.BOTTOM)
+        cs.clear(R.id.voiceWaveform, ConstraintSet.TOP)
+        cs.clear(R.id.voiceWaveform, ConstraintSet.BOTTOM)
+        cs.clear(R.id.btnWhisperToggle, ConstraintSet.TOP)
+        cs.clear(R.id.btnWhisperToggle, ConstraintSet.BOTTOM)
+        cs.clear(R.id.studioOrbGroup, ConstraintSet.TOP)
+        cs.clear(R.id.studioOrbGroup, ConstraintSet.BOTTOM)
+
+        val dp = { v: Float -> (v * density).toInt() }
+
+        // Orb group always sits at exact target ergonomic bottom margin.
+        cs.connect(R.id.studioOrbGroup, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, metrics.bottomPaddingPx)
+        cs.constrainHeight(R.id.voiceWaveform, metrics.waveformHeightPx)
+        cs.setVerticalBias(R.id.studioStatusHeader, 0.5f)
+        cs.setVerticalBias(R.id.voiceWaveform, 0.5f)
+
+        // Use translationY for Classic's slight -4..-8 dp halo tuck (ConstraintLayout clamps negative margins).
+        binding.btnWhisperToggle.translationY = if (layoutOption == StudioLayoutOption.CLASSIC) {
+            metrics.whisperBottomMarginPx.toFloat()
+        } else {
+            0f
+        }
+
+        when (layoutOption) {
+            StudioLayoutOption.CLASSIC -> {
+                // Classic stacked layout (unchanged default baseline).
+                cs.connect(R.id.btnWhisperToggle, ConstraintSet.BOTTOM, R.id.studioOrbGroup, ConstraintSet.TOP, 0)
+                cs.connect(R.id.studioStatusHeader, ConstraintSet.TOP, R.id.studioTopBar, ConstraintSet.BOTTOM, 0)
+                cs.connect(R.id.studioStatusHeader, ConstraintSet.BOTTOM, R.id.voiceWaveform, ConstraintSet.TOP, 0)
+                cs.connect(R.id.voiceWaveform, ConstraintSet.TOP, R.id.studioStatusHeader, ConstraintSet.BOTTOM, dp(14f))
+                cs.connect(R.id.voiceWaveform, ConstraintSet.BOTTOM, R.id.btnWhisperToggle, ConstraintSet.TOP, 0)
+                cs.setVerticalChainStyle(R.id.studioStatusHeader, ConstraintSet.CHAIN_PACKED)
+                cs.setVerticalBias(R.id.studioStatusHeader, 0.45f)
+            }
+            StudioLayoutOption.FULL_WAVE -> {
+                // Giant unshrinking ambient waveform flowing seamlessly behind the orb.
+                cs.connect(R.id.studioStatusHeader, ConstraintSet.TOP, R.id.studioTopBar, ConstraintSet.BOTTOM, dp(6f))
+                if (metrics.whisperDockMode == WhisperDockMode.BOTTOM_DOCK) {
+                    cs.connect(R.id.btnWhisperToggle, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, dp(16f))
+                    cs.connect(R.id.voiceWaveform, ConstraintSet.TOP, R.id.studioStatusHeader, ConstraintSet.BOTTOM, dp(4f))
+                } else {
+                    cs.connect(R.id.btnWhisperToggle, ConstraintSet.TOP, R.id.studioStatusHeader, ConstraintSet.BOTTOM, dp(10f))
+                    cs.connect(R.id.voiceWaveform, ConstraintSet.TOP, R.id.btnWhisperToggle, ConstraintSet.BOTTOM, dp(2f))
+                }
+            }
+            StudioLayoutOption.HIGH_WAVE -> {
+                // Dedicated full-size 244 dp upper waveform stage that never shrinks when orb rises.
+                cs.connect(R.id.studioStatusHeader, ConstraintSet.TOP, R.id.studioTopBar, ConstraintSet.BOTTOM, dp(4f))
+                if (metrics.whisperDockMode == WhisperDockMode.BOTTOM_DOCK) {
+                    cs.connect(R.id.btnWhisperToggle, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, dp(16f))
+                    cs.connect(R.id.voiceWaveform, ConstraintSet.TOP, R.id.studioStatusHeader, ConstraintSet.BOTTOM, dp(4f))
+                } else {
+                    cs.connect(R.id.btnWhisperToggle, ConstraintSet.TOP, R.id.studioStatusHeader, ConstraintSet.BOTTOM, dp(8f))
+                    cs.connect(R.id.voiceWaveform, ConstraintSet.TOP, R.id.btnWhisperToggle, ConstraintSet.BOTTOM, dp(4f))
+                }
+            }
+            StudioLayoutOption.HORIZON -> {
+                // 280 dp orb-tracked horizontal wave radiating out from behind the orb centerline.
+                cs.connect(R.id.studioStatusHeader, ConstraintSet.TOP, R.id.studioTopBar, ConstraintSet.BOTTOM, dp(4f))
+                cs.connect(R.id.studioStatusHeader, ConstraintSet.BOTTOM, R.id.studioOrbGroup, ConstraintSet.TOP, 0)
+                cs.setVerticalBias(R.id.studioStatusHeader, 0.42f)
+
+                cs.connect(R.id.voiceWaveform, ConstraintSet.TOP, R.id.studioOrbGroup, ConstraintSet.TOP, 0)
+                cs.connect(R.id.voiceWaveform, ConstraintSet.BOTTOM, R.id.studioOrbGroup, ConstraintSet.BOTTOM, 0)
+                cs.setVerticalBias(R.id.voiceWaveform, 0.48f)
+
+                if (metrics.whisperDockMode == WhisperDockMode.BOTTOM_DOCK) {
+                    cs.connect(R.id.btnWhisperToggle, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, dp(16f))
+                } else {
+                    cs.connect(R.id.btnWhisperToggle, ConstraintSet.TOP, R.id.studioStatusHeader, ConstraintSet.BOTTOM, dp(10f))
+                }
+            }
+        }
+
+        cs.applyTo(binding.layoutStudio)
     }
 
     private fun applyThemePalette(palette: ThemePalette) {
@@ -928,6 +1004,10 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     }
 
     override fun onOrbSizeChanged(option: OrbSizeOption) {
+        applyOrbPlacement(animate = true)
+    }
+
+    override fun onStudioLayoutChanged(option: StudioLayoutOption) {
         applyOrbPlacement(animate = true)
     }
 

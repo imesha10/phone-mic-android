@@ -24,7 +24,20 @@
             android:id="@+id/layoutStudio"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:visibility="gone">
+
+            <!-- Live 60 fps Liquid-Light Waveform (lowest z-order so orb & headers stay crisp above) -->
+            <com.phonemic.handy.ui.VoiceWaveformView
+                android:id="@+id/voiceWaveform"
+                android:layout_width="0dp"
+                android:layout_height="244dp"
+                android:layout_marginTop="14dp"
+                app:layout_constraintBottom_toTopOf="@id/btnWhisperToggle"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@id/studioStatusHeader" />
 
             <!-- Minimal Frosted Glass Top Bar -->
             <LinearLayout
@@ -127,18 +140,19 @@
                 </com.google.android.material.card.MaterialCardView>
             </LinearLayout>
 
-            <!-- Center Stage: State Title + Live 60 fps Liquid-Light Waveform -->
+            <!-- Status Header: Recording Dot + State Title + Timer + Subtitle -->
             <LinearLayout
-                android:id="@+id/studioCenterStage"
+                android:id="@+id/studioStatusHeader"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
-                app:layout_constraintBottom_toTopOf="@id/studioBottomStage"
+                app:layout_constraintBottom_toTopOf="@id/voiceWaveform"
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintTop_toBottomOf="@id/studioTopBar"
-                app:layout_constraintVertical_bias="0.45">
+                app:layout_constraintVertical_bias="0.45"
+                app:layout_constraintVertical_chainStyle="packed">
 
                 <LinearLayout
                     android:layout_width="wrap_content"
@@ -183,65 +197,22 @@
                     android:text="@string/studio_sub_searching"
                     android:textAlignment="center"
                     android:textAppearance="?attr/textAppearanceBodyMedium" />
-
-                <com.phonemic.handy.ui.VoiceWaveformView
-                    android:id="@+id/voiceWaveform"
-                    android:layout_width="match_parent"
-                    android:layout_height="244dp"
-                    android:layout_marginTop="14dp" />
             </LinearLayout>
 
-            <!-- Bottom Thumb Zone: Whisper Mode Pill + Bigger 114 dp Hero Dictate Orb -->
+            <!-- Hero Dictate Orb + Pulsing Halo + Hint Group (repositioned by height/size/layout) -->
             <LinearLayout
-                android:id="@+id/studioBottomStage"
+                android:id="@+id/studioOrbGroup"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginBottom="24dp"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
-                android:paddingBottom="24dp"
                 app:layout_constraintBottom_toBottomOf="parent"
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintStart_toStartOf="parent">
 
-                <!-- Main-Screen Whisper Mode Toggle Pill -->
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/btnWhisperToggle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="40dp"
-                    android:layout_marginBottom="-8dp"
-                    android:clickable="true"
-                    android:contentDescription="@string/cd_whisper"
-                    android:focusable="true"
-                    app:cardCornerRadius="20dp"
-                    app:cardElevation="0dp"
-                    app:strokeWidth="1.2dp">
-
-                    <LinearLayout
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:gravity="center"
-                        android:orientation="horizontal"
-                        android:paddingHorizontal="18dp">
-
-                        <ImageView
-                            android:id="@+id/ivWhisperIcon"
-                            android:layout_width="18dp"
-                            android:layout_height="18dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_whisper" />
-
-                        <TextView
-                            android:id="@+id/tvWhisperLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:text="@string/whisper_mode_off"
-                            android:textAppearance="?attr/textAppearanceLabelLarge"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <!-- Hero Dictate Orb with Pulsing Halo & Dead-Center Icon (dynamically resizable) -->
                 <FrameLayout
                     android:id="@+id/orbHaloContainer"
                     android:layout_width="224dp"
@@ -291,6 +262,47 @@
                     android:text="@string/orb_hint_tap_ready"
                     android:textAppearance="?attr/textAppearanceLabelLarge" />
             </LinearLayout>
+
+            <!-- Main-Screen Whisper Mode Toggle Pill (repositioned dynamically per Studio Layout) -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/btnWhisperToggle"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginBottom="-8dp"
+                android:clickable="true"
+                android:contentDescription="@string/cd_whisper"
+                android:focusable="true"
+                app:cardCornerRadius="20dp"
+                app:cardElevation="0dp"
+                app:layout_constraintBottom_toTopOf="@id/studioOrbGroup"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:strokeWidth="1.2dp">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="18dp">
+
+                    <ImageView
+                        android:id="@+id/ivWhisperIcon"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_whisper" />
+
+                    <TextView
+                        android:id="@+id/tvWhisperLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/whisper_mode_off"
+                        android:textAppearance="?attr/textAppearanceLabelLarge"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
         </androidx.constraintlayout.widget.ConstraintLayout>
 
         <!-- ================================================================ -->

@@ -54,8 +54,9 @@ enum class OrbPositionOption(val key: String, val centerHeightFraction: Float) {
 }
 
 /**
- * Selectable sizes for the Hero Dictate Orb so users can test larger touch targets.
- * DEFAULT (114 dp) preserves the exact original button size until the user changes it.
+ * Selectable sizes for the Hero Dictate Orb.
+ * JUMBO (204 dp) is the default — wide forgiving thumb target calibrated for Galaxy S23.
+ * All four sizes remain selectable in Settings.
  */
 enum class OrbSizeOption(
     val key: String,
@@ -65,24 +66,58 @@ enum class OrbSizeOption(
     val whisperBottomMarginDp: Float,
     val hintTopMarginDp: Float
 ) {
-    DEFAULT("default", 114f, 46f, 224f, -8f, -20f),
+    COMPACT("default", 114f, 46f, 224f, -8f, -20f),
     LARGE("large", 142f, 56f, 248f, -8f, -18f),
     XL("xl", 172f, 66f, 268f, -6f, -16f),
     JUMBO("jumbo", 204f, 76f, 288f, -4f, -14f);
 
-    /** Intrinsic height of studioBottomStage (Whisper pill 40dp + margin + halo + overlapping hint). */
+    /** Intrinsic height of the Classic stacked bottom zone (Whisper pill 40dp + margin + halo). */
     val bottomStageIntrinsicHeightDp: Float
         get() = 40f + whisperBottomMarginDp + haloSizeDp
 
-    /** Distance from bottom of studioBottomStage's inner content to the center of the orb. */
+    /** Intrinsic height of the orb + overlapping hint group alone (when Whisper pill is docked separately). */
+    val orbGroupHeightDp: Float
+        get() = haloSizeDp
+
+    /** Distance from bottom of the orb group's inner content to the center of the orb. */
     val orbCenterFromBottomStageEndDp: Float
         get() = haloSizeDp * 0.5f
 
     companion object {
         fun fromKey(key: String?): OrbSizeOption {
-            return entries.firstOrNull { it.key == key } ?: DEFAULT
+            return when (key) {
+                "default", "compact" -> COMPACT
+                "large" -> LARGE
+                "xl" -> XL
+                "jumbo" -> JUMBO
+                else -> JUMBO
+            }
         }
     }
+}
+
+/**
+ * Studio screen layout modes.
+ * CLASSIC stays the default so users can opt in and compare the new unshrinking-waveform
+ * layouts manually from Settings.
+ */
+enum class StudioLayoutOption(val key: String) {
+    CLASSIC("classic"),
+    FULL_WAVE("full_wave"),
+    HIGH_WAVE("high_wave"),
+    HORIZON("horizon");
+
+    companion object {
+        fun fromKey(key: String?): StudioLayoutOption {
+            return entries.firstOrNull { it.key == key } ?: CLASSIC
+        }
+    }
+}
+
+enum class WhisperDockMode {
+    ABOVE_ORB,
+    BOTTOM_DOCK,
+    BELOW_HEADER
 }
 
 data class OrbPlacementMetrics(
@@ -92,7 +127,9 @@ data class OrbPlacementMetrics(
     val iconSizePx: Int,
     val haloSizePx: Int,
     val whisperBottomMarginPx: Int,
-    val hintTopMarginPx: Int
+    val hintTopMarginPx: Int,
+    val whisperDockMode: WhisperDockMode,
+    val waveOrbSpread: Float
 )
 
 object OrbPlacementCalculator {
@@ -101,11 +138,18 @@ object OrbPlacementCalculator {
     private const val CENTER_STAGE_CHROME_DP = 76f // Title + subtitle + margins around waveform
     private const val MIN_WAVEFORM_HEIGHT_DP = 96f
     private const val MAX_WAVEFORM_HEIGHT_DP = 244f
+    private const val FULL_WAVE_MIN_HEIGHT_DP = 250f
+    private const val FULL_WAVE_MAX_HEIGHT_DP = 356f
+    private const val HIGH_WAVE_TARGET_HEIGHT_DP = 244f
+    private const val HORIZON_WAVE_TARGET_HEIGHT_DP = 280f
+    private const val WHISPER_BOTTOM_DOCK_THRESHOLD_DP = 70f
 
     fun compute(
         option: OrbPositionOption,
-        sizeOption: OrbSizeOption = OrbSizeOption.DEFAULT,
+        sizeOption: OrbSizeOption = OrbSizeOption.JUMBO,
+        layoutOption: StudioLayoutOption = StudioLayoutOption.CLASSIC,
         contentHeightPx: Int,
+        contentWidthPx: Int = 0,
         topInsetPx: Int,
         bottomInsetPx: Int,
         topBarHeightPx: Int,
@@ -115,15 +159,13 @@ object OrbPlacementCalculator {
         val minPadPx = (MIN_BOTTOM_PADDING_DP * safeDensity).toInt()
         val classicPadPx = (CLASSIC_LOW_PADDING_DP * safeDensity).toInt()
         val orbOffsetPx = sizeOption.orbCenterFromBottomStageEndDp * safeDensity
-        val bottomIntrinsicPx = (sizeOption.bottomStageIntrinsicHeightDp * safeDensity).toInt()
         val centerChromePx = (CENTER_STAGE_CHROME_DP * safeDensity).toInt()
         val minWavePx = (MIN_WAVEFORM_HEIGHT_DP * safeDensity).toInt()
         val maxWavePx = (MAX_WAVEFORM_HEIGHT_DP * safeDensity).toInt()
+        val orbDiameterPx = (sizeOption.orbDiameterDp * safeDensity).toInt()
 
         val totalScreenHeightPx = (contentHeightPx + topInsetPx + bottomInsetPx).coerceAtLeast(contentHeightPx)
         val availableBelowTopBarPx = (contentHeightPx - topBarHeightPx).coerceAtLeast(0)
-        val maxSafePadPx = (availableBelowTopBarPx - bottomIntrinsicPx - centerChromePx - minWavePx)
-            .coerceAtLeast(minPadPx)
 
         val desiredPadPx = if (option == OrbPositionOption.LOW) {
             classicPadPx
@@ -132,20 +174,83 @@ object OrbPlacementCalculator {
             (targetOrbCenterFromPhysicalBottomPx - bottomInsetPx - orbOffsetPx).toInt()
         }
 
+        val maxSafePadPx = when (layoutOption) {
+            StudioLayoutOption.CLASSIC -> {
+                val bottomIntrinsicPx = (sizeOption.bottomStageIntrinsicHeightDp * safeDensity).toInt()
+                (availableBelowTopBarPx - bottomIntrinsicPx - centerChromePx - minWavePx)
+                    .coerceAtLeast(minPadPx)
+            }
+            StudioLayoutOption.FULL_WAVE,
+            StudioLayoutOption.HIGH_WAVE,
+            StudioLayoutOption.HORIZON -> {
+                // Non-stacked z-layered layouts only need clean room below the top status header.
+                val orbGroupPx = (sizeOption.orbGroupHeightDp * safeDensity).toInt()
+                (availableBelowTopBarPx - orbGroupPx - centerChromePx)
+                    .coerceAtLeast(minPadPx)
+            }
+        }
+
         val bottomPaddingPx = desiredPadPx.coerceIn(minPadPx, maxSafePadPx)
-        val remainingForCenterStagePx = (availableBelowTopBarPx - bottomIntrinsicPx - bottomPaddingPx)
-            .coerceAtLeast(0)
-        val waveformHeightPx = (remainingForCenterStagePx - centerChromePx)
-            .coerceIn(minWavePx, maxWavePx)
+
+        val waveformHeightPx = when (layoutOption) {
+            StudioLayoutOption.CLASSIC -> {
+                val bottomIntrinsicPx = (sizeOption.bottomStageIntrinsicHeightDp * safeDensity).toInt()
+                val remainingForCenterStagePx = (availableBelowTopBarPx - bottomIntrinsicPx - bottomPaddingPx)
+                    .coerceAtLeast(0)
+                (remainingForCenterStagePx - centerChromePx).coerceIn(minWavePx, maxWavePx)
+            }
+            StudioLayoutOption.FULL_WAVE -> {
+                // Huge unshrinking waveform spanning ~44% of usable height, completely independent of orb height!
+                val target = (availableBelowTopBarPx * 0.48f).toInt()
+                val upperCap = (availableBelowTopBarPx - centerChromePx).coerceAtLeast(minWavePx)
+                target.coerceIn(
+                    (FULL_WAVE_MIN_HEIGHT_DP * safeDensity).toInt().coerceAtMost(upperCap),
+                    (FULL_WAVE_MAX_HEIGHT_DP * safeDensity).toInt().coerceAtMost(upperCap)
+                )
+            }
+            StudioLayoutOption.HIGH_WAVE -> {
+                // Locked generous full-size upper waveform (244 dp) — never shrinks when orb moves up!
+                val upperCap = (availableBelowTopBarPx - centerChromePx).coerceAtLeast(minWavePx)
+                (HIGH_WAVE_TARGET_HEIGHT_DP * safeDensity).toInt().coerceAtMost(upperCap)
+            }
+            StudioLayoutOption.HORIZON -> {
+                // Full-size 280 dp horizontal wave vertically locked behind the orb's centerline!
+                val upperCap = (availableBelowTopBarPx * 0.55f).toInt().coerceAtLeast(minWavePx)
+                (HORIZON_WAVE_TARGET_HEIGHT_DP * safeDensity).toInt().coerceAtMost(upperCap)
+            }
+        }
+
+        val whisperDockMode = when (layoutOption) {
+            StudioLayoutOption.CLASSIC -> WhisperDockMode.ABOVE_ORB
+            StudioLayoutOption.FULL_WAVE,
+            StudioLayoutOption.HIGH_WAVE,
+            StudioLayoutOption.HORIZON -> {
+                if (bottomPaddingPx >= (WHISPER_BOTTOM_DOCK_THRESHOLD_DP * safeDensity).toInt()) {
+                    WhisperDockMode.BOTTOM_DOCK
+                } else {
+                    WhisperDockMode.BELOW_HEADER
+                }
+            }
+        }
+
+        val safeWidthPx = if (contentWidthPx > 0) contentWidthPx else (360f * safeDensity).toInt()
+        val orbWidthRatio = (orbDiameterPx.toFloat() / safeWidthPx.toFloat()).coerceIn(0.25f, 0.72f)
+        val waveOrbSpread = when (layoutOption) {
+            StudioLayoutOption.HORIZON -> orbWidthRatio
+            StudioLayoutOption.FULL_WAVE -> (orbWidthRatio * 0.45f).coerceIn(0f, 0.35f)
+            StudioLayoutOption.CLASSIC, StudioLayoutOption.HIGH_WAVE -> 0f
+        }
 
         return OrbPlacementMetrics(
             bottomPaddingPx = bottomPaddingPx,
             waveformHeightPx = waveformHeightPx,
-            orbDiameterPx = (sizeOption.orbDiameterDp * safeDensity).toInt(),
+            orbDiameterPx = orbDiameterPx,
             iconSizePx = (sizeOption.iconSizeDp * safeDensity).toInt(),
             haloSizePx = (sizeOption.haloSizeDp * safeDensity).toInt(),
             whisperBottomMarginPx = (sizeOption.whisperBottomMarginDp * safeDensity).toInt(),
-            hintTopMarginPx = (sizeOption.hintTopMarginDp * safeDensity).toInt()
+            hintTopMarginPx = (sizeOption.hintTopMarginDp * safeDensity).toInt(),
+            whisperDockMode = whisperDockMode,
+            waveOrbSpread = waveOrbSpread
         )
     }
 }
@@ -180,6 +285,10 @@ class AppPrefs(context: Context) {
     var orbSize: OrbSizeOption
         get() = OrbSizeOption.fromKey(prefs.getString(KEY_ORB_SIZE, null))
         set(value) = prefs.edit().putString(KEY_ORB_SIZE, value.key).apply()
+
+    var studioLayout: StudioLayoutOption
+        get() = StudioLayoutOption.fromKey(prefs.getString(KEY_STUDIO_LAYOUT, null))
+        set(value) = prefs.edit().putString(KEY_STUDIO_LAYOUT, value.key).apply()
 
     /** Extra tail recording time (ms) after releasing Hold-to-Talk or tapping Stop (0..3000 ms). */
     var stopDelayMs: Int
@@ -261,6 +370,7 @@ class AppPrefs(context: Context) {
         private const val KEY_DICTATION_MODE = "dictation_mode"
         private const val KEY_ORB_POSITION = "orb_position"
         private const val KEY_ORB_SIZE = "orb_size"
+        private const val KEY_STUDIO_LAYOUT = "studio_layout"
         private const val KEY_STOP_DELAY_MS = "stop_delay_ms"
         private const val KEY_DISMISSED_ADB_TIMEOUT_TIP = "dismissed_adb_timeout_tip"
         private const val KEY_HAS_COMPLETED_SETUP = "has_completed_setup"

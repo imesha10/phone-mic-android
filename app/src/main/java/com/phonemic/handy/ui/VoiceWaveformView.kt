@@ -44,6 +44,7 @@ class VoiceWaveformView @JvmOverloads constructor(
     private val density = resources.displayMetrics.density
     private var palette: ThemePalette = ThemePalettes.AURORA
     private var whisperMode: Boolean = false
+    private var orbFocusSpread: Float = 0f
 
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val ribbonFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -108,6 +109,19 @@ class VoiceWaveformView @JvmOverloads constructor(
     fun setWhisperMode(enabled: Boolean) {
         whisperMode = enabled
         ensureAnimating()
+    }
+
+    /**
+     * Widens the spectrum & silk-wave envelope outward when the waveform sits behind
+     * the Hero Dictate Orb (e.g. Horizon / Full Wave layouts), reacting live to orb size.
+     * 0f = classic center-weighted bell; 0.30..0.72f = flared twin side wings around the orb.
+     */
+    fun setOrbFocusSpread(spread: Float) {
+        val clamped = spread.coerceIn(0f, 0.75f)
+        if (abs(orbFocusSpread - clamped) > 0.005f) {
+            orbFocusSpread = clamped
+            invalidate()
+        }
     }
 
     fun setMode(newMode: WaveformMode) {
@@ -246,7 +260,19 @@ class VoiceWaveformView @JvmOverloads constructor(
 
         for (i in 0 until BAR_COUNT) {
             val normDist = abs(i - half) / half
-            val envelope = exp(-0.5 * (normDist / 0.49).pow(2.0)).toFloat()
+            val classicEnv = exp(-0.5 * (normDist / 0.49).pow(2.0)).toFloat()
+            val envelope = if (orbFocusSpread > 0.01f) {
+                // Broaden wave and flare luminous twin wings just outside the orb perimeter
+                // while gently tapering near the screen edges.
+                val wingPeak = (orbFocusSpread * 0.96f).coerceIn(0.28f, 0.78f)
+                val wingBell = exp(-0.5 * ((normDist - wingPeak) / 0.24).pow(2.0)).toFloat()
+                val edgeGuard = (1f - normDist.pow(4.5f)).coerceIn(0.18f, 1f)
+                val blend = (orbFocusSpread / 0.55f).coerceIn(0f, 1f)
+                val horizonEnv = (classicEnv * 0.55f + wingBell * 0.92f).coerceIn(0.1f, 1.05f) * edgeGuard
+                classicEnv * (1f - blend) + horizonEnv * blend
+            } else {
+                classicEnv
+            }
 
             val bandIdx = ((1f - normDist) * (AudioMeterFrame.BAND_COUNT - 1)).toInt()
                 .coerceIn(0, AudioMeterFrame.BAND_COUNT - 1)
@@ -378,7 +404,8 @@ class VoiceWaveformView @JvmOverloads constructor(
             for (s in 0..steps) {
                 val t = s.toFloat() / steps
                 val x = horizMargin + usableW * t
-                val edgeTaper = sin(PI * t).toFloat().pow(1.75f)
+                val taperPower = (1.75f - orbFocusSpread * 0.85f).coerceIn(0.95f, 1.75f)
+                val edgeTaper = sin(PI * t).toFloat().pow(taperPower)
                 val carrier = sin(t * PI.toFloat() * 2f * freq + phase * (1.05f + layer * 0.24f) + shift)
                 val harmonic = sin(t * PI.toFloat() * 2f * (freq * 1.55f) - phase * 0.75f + shift) * 0.42f
                 val env = (0.35f + 0.65f * abs(carrier * 0.7f + harmonic * 0.5f)) * maxAmp * layerScale * edgeTaper

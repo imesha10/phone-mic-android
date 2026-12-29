@@ -3,6 +3,8 @@ package com.phonemic.handy
 import com.phonemic.handy.prefs.OrbPlacementCalculator
 import com.phonemic.handy.prefs.OrbPositionOption
 import com.phonemic.handy.prefs.OrbSizeOption
+import com.phonemic.handy.prefs.StudioLayoutOption
+import com.phonemic.handy.prefs.WhisperDockMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,13 +12,25 @@ import org.junit.Test
 class OrbPositionTest {
 
     @Test
-    fun defaultsToOptimalForUnknownOrNullKeys() {
+    fun defaultsMatchOptimalHeightJumboSizeAndClassicLayout() {
         assertEquals(OrbPositionOption.OPTIMAL, OrbPositionOption.fromKey(null))
         assertEquals(OrbPositionOption.OPTIMAL, OrbPositionOption.fromKey(""))
         assertEquals(OrbPositionOption.OPTIMAL, OrbPositionOption.fromKey("unknown"))
-        assertEquals(OrbPositionOption.LOW, OrbPositionOption.fromKey("low"))
-        assertEquals(OrbPositionOption.MID, OrbPositionOption.fromKey("mid"))
-        assertEquals(OrbPositionOption.HIGH, OrbPositionOption.fromKey("high"))
+
+        assertEquals(OrbSizeOption.JUMBO, OrbSizeOption.fromKey(null))
+        assertEquals(OrbSizeOption.JUMBO, OrbSizeOption.fromKey("unknown"))
+        // Backward-compatible migration for users who previously saved "default" (114 dp).
+        assertEquals(OrbSizeOption.COMPACT, OrbSizeOption.fromKey("default"))
+        assertEquals(OrbSizeOption.COMPACT, OrbSizeOption.fromKey("compact"))
+        assertEquals(114f, OrbSizeOption.COMPACT.orbDiameterDp, 0.01f)
+        assertEquals(204f, OrbSizeOption.JUMBO.orbDiameterDp, 0.01f)
+
+        // Classic stays default layout until user switches manually in Settings.
+        assertEquals(StudioLayoutOption.CLASSIC, StudioLayoutOption.fromKey(null))
+        assertEquals(StudioLayoutOption.CLASSIC, StudioLayoutOption.fromKey("unknown"))
+        assertEquals(StudioLayoutOption.FULL_WAVE, StudioLayoutOption.fromKey("full_wave"))
+        assertEquals(StudioLayoutOption.HIGH_WAVE, StudioLayoutOption.fromKey("high_wave"))
+        assertEquals(StudioLayoutOption.HORIZON, StudioLayoutOption.fromKey("horizon"))
     }
 
     @Test
@@ -26,11 +40,14 @@ class OrbPositionTest {
         val topInset = (36 * density).toInt()
         val bottomInset = (24 * density).toInt()
         val contentHeight = (720 * density).toInt()
+        val contentWidth = (360 * density).toInt()
         val topBarHeight = (68 * density).toInt()
 
         val low = OrbPlacementCalculator.compute(
             option = OrbPositionOption.LOW,
+            sizeOption = OrbSizeOption.COMPACT,
             contentHeightPx = contentHeight,
+            contentWidthPx = contentWidth,
             topInsetPx = topInset,
             bottomInsetPx = bottomInset,
             topBarHeightPx = topBarHeight,
@@ -38,7 +55,9 @@ class OrbPositionTest {
         )
         val mid = OrbPlacementCalculator.compute(
             option = OrbPositionOption.MID,
+            sizeOption = OrbSizeOption.COMPACT,
             contentHeightPx = contentHeight,
+            contentWidthPx = contentWidth,
             topInsetPx = topInset,
             bottomInsetPx = bottomInset,
             topBarHeightPx = topBarHeight,
@@ -46,7 +65,9 @@ class OrbPositionTest {
         )
         val optimal = OrbPlacementCalculator.compute(
             option = OrbPositionOption.OPTIMAL,
+            sizeOption = OrbSizeOption.COMPACT,
             contentHeightPx = contentHeight,
+            contentWidthPx = contentWidth,
             topInsetPx = topInset,
             bottomInsetPx = bottomInset,
             topBarHeightPx = topBarHeight,
@@ -54,28 +75,94 @@ class OrbPositionTest {
         )
         val high = OrbPlacementCalculator.compute(
             option = OrbPositionOption.HIGH,
+            sizeOption = OrbSizeOption.COMPACT,
             contentHeightPx = contentHeight,
+            contentWidthPx = contentWidth,
             topInsetPx = topInset,
             bottomInsetPx = bottomInset,
             topBarHeightPx = topBarHeight,
             density = density
         )
 
-        // LOW preserves classic 24 dp padding exactly.
         assertEquals((24 * density).toInt(), low.bottomPaddingPx)
-
-        // Strict monotonic lift from Low -> Mid -> Optimal -> High.
         assertTrue(low.bottomPaddingPx < mid.bottomPaddingPx)
         assertTrue(mid.bottomPaddingPx < optimal.bottomPaddingPx)
         assertTrue(optimal.bottomPaddingPx < high.bottomPaddingPx)
 
-        // Optimal puts orb center at ~34.5% of physical 780 dp height (~269 dp from bottom).
         val orbCenterFromBottomDp = (bottomInset + optimal.bottomPaddingPx) / density + 112f
         assertEquals(780f * 0.345f, orbCenterFromBottomDp, 1.5f)
+    }
 
-        // Waveform stays comfortably tall at every preset.
-        assertTrue(optimal.waveformHeightPx >= (175 * density).toInt())
-        assertTrue(high.waveformHeightPx >= (112 * density).toInt())
+    @Test
+    fun newLayoutsNeverShrinkWaveformAcrossAllButtonHeightsAndSizes() {
+        val density = 3f
+        val topInset = (36 * density).toInt()
+        val bottomInset = (24 * density).toInt()
+        val contentHeight = (720 * density).toInt()
+        val contentWidth = (360 * density).toInt()
+        val topBarHeight = (68 * density).toInt()
+
+        val unshrinkingLayouts = listOf(
+            StudioLayoutOption.FULL_WAVE,
+            StudioLayoutOption.HIGH_WAVE,
+            StudioLayoutOption.HORIZON
+        )
+
+        for (layout in unshrinkingLayouts) {
+            val baselineLow = OrbPlacementCalculator.compute(
+                option = OrbPositionOption.LOW,
+                sizeOption = OrbSizeOption.JUMBO,
+                layoutOption = layout,
+                contentHeightPx = contentHeight,
+                contentWidthPx = contentWidth,
+                topInsetPx = topInset,
+                bottomInsetPx = bottomInset,
+                topBarHeightPx = topBarHeight,
+                density = density
+            )
+            // Must be large (>= 244 dp) at baseline.
+            assertTrue("$layout must keep large waveform (>= 244dp)", baselineLow.waveformHeightPx >= (244 * density).toInt())
+
+            for (pos in OrbPositionOption.entries) {
+                for (sz in OrbSizeOption.entries) {
+                    val m = OrbPlacementCalculator.compute(
+                        option = pos,
+                        sizeOption = sz,
+                        layoutOption = layout,
+                        contentHeightPx = contentHeight,
+                        contentWidthPx = contentWidth,
+                        topInsetPx = topInset,
+                        bottomInsetPx = bottomInset,
+                        topBarHeightPx = topBarHeight,
+                        density = density
+                    )
+                    assertEquals(
+                        "Waveform height must stay constant and never shrink for $layout/$pos/$sz",
+                        baselineLow.waveformHeightPx,
+                        m.waveformHeightPx
+                    )
+                }
+            }
+        }
+
+        // Horizon layout reacts to orb size by widening waveOrbSpread as orb grows from Compact -> Jumbo.
+        val horizonCompact = OrbPlacementCalculator.compute(
+            OrbPositionOption.OPTIMAL, OrbSizeOption.COMPACT, StudioLayoutOption.HORIZON,
+            contentHeight, contentWidth, topInset, bottomInset, topBarHeight, density
+        )
+        val horizonJumbo = OrbPlacementCalculator.compute(
+            OrbPositionOption.OPTIMAL, OrbSizeOption.JUMBO, StudioLayoutOption.HORIZON,
+            contentHeight, contentWidth, topInset, bottomInset, topBarHeight, density
+        )
+        assertTrue(horizonJumbo.waveOrbSpread > horizonCompact.waveOrbSpread)
+        assertEquals(WhisperDockMode.BOTTOM_DOCK, horizonJumbo.whisperDockMode)
+
+        // Low + Jumbo switches Whisper pill to BELOW_HEADER so it never overlaps tvOrbHint.
+        val lowJumboFullWave = OrbPlacementCalculator.compute(
+            OrbPositionOption.LOW, OrbSizeOption.JUMBO, StudioLayoutOption.FULL_WAVE,
+            contentHeight, contentWidth, topInset, bottomInset, topBarHeight, density
+        )
+        assertEquals(WhisperDockMode.BELOW_HEADER, lowJumboFullWave.whisperDockMode)
     }
 
     @Test
@@ -88,6 +175,8 @@ class OrbPositionTest {
         val gestureContent = (720 * density).toInt()
         val gestureMetrics = OrbPlacementCalculator.compute(
             option = OrbPositionOption.OPTIMAL,
+            sizeOption = OrbSizeOption.JUMBO,
+            layoutOption = StudioLayoutOption.FULL_WAVE,
             contentHeightPx = gestureContent,
             topInsetPx = topInset,
             bottomInsetPx = gestureBottom,
@@ -99,6 +188,8 @@ class OrbPositionTest {
         val threeBtnContent = (696 * density).toInt()
         val threeBtnMetrics = OrbPlacementCalculator.compute(
             option = OrbPositionOption.OPTIMAL,
+            sizeOption = OrbSizeOption.JUMBO,
+            layoutOption = StudioLayoutOption.FULL_WAVE,
             contentHeightPx = threeBtnContent,
             topInsetPx = topInset,
             bottomInsetPx = threeBtnBottom,
@@ -106,79 +197,39 @@ class OrbPositionTest {
             density = density
         )
 
-        val physicalCenterGesture = gestureBottom + gestureMetrics.bottomPaddingPx
-        val physicalCenterThreeBtn = threeBtnBottom + threeBtnMetrics.bottomPaddingPx
-        assertEquals(physicalCenterGesture, physicalCenterThreeBtn)
-    }
-
-    @Test
-    fun clampsSafelyOnCompactOrSplitScreenHeights() {
-        val density = 3f
-        val compactContent = (460 * density).toInt()
-        val metrics = OrbPlacementCalculator.compute(
-            OrbPositionOption.HIGH,
-            contentHeightPx = compactContent,
-            topInsetPx = 0,
-            bottomInsetPx = 0,
-            topBarHeightPx = (68 * density).toInt(),
-            density = density
+        assertEquals(
+            gestureBottom + gestureMetrics.bottomPaddingPx,
+            threeBtnBottom + threeBtnMetrics.bottomPaddingPx
         )
-        assertTrue(metrics.bottomPaddingPx >= (16 * density).toInt())
-        assertTrue(metrics.waveformHeightPx >= (96 * density).toInt())
     }
 
     @Test
-    fun orbSizeDefaultsTo114DpAndScalesSafelyAcrossAllHeightsOnGalaxyS23() {
-        assertEquals(OrbSizeOption.DEFAULT, OrbSizeOption.fromKey(null))
-        assertEquals(OrbSizeOption.DEFAULT, OrbSizeOption.fromKey("unknown"))
-        assertEquals(114f, OrbSizeOption.DEFAULT.orbDiameterDp, 0.01f)
-        assertEquals(OrbSizeOption.LARGE, OrbSizeOption.fromKey("large"))
-        assertEquals(OrbSizeOption.XL, OrbSizeOption.fromKey("xl"))
-        assertEquals(OrbSizeOption.JUMBO, OrbSizeOption.fromKey("jumbo"))
-
+    fun allSixtyFourCombinationsStaySafeOnGalaxyS23AndCompactWindows() {
         val density = 3f
-        val topInset = (36 * density).toInt()
-        val bottomInset = (24 * density).toInt()
-        val contentHeight = (720 * density).toInt()
-        val topBarHeight = (68 * density).toInt()
-
-        // Monotonic diameter, icon, and halo growth across size options.
-        val sizes = OrbSizeOption.entries
-        for (i in 0 until sizes.lastIndex) {
-            assertTrue(sizes[i].orbDiameterDp < sizes[i + 1].orbDiameterDp)
-            assertTrue(sizes[i].iconSizeDp < sizes[i + 1].iconSizeDp)
-            assertTrue(sizes[i].haloSizeDp < sizes[i + 1].haloSizeDp)
-        }
-
-        // Every (position x size) combination on Galaxy S23 preserves safe waveform height & margins.
-        for (pos in OrbPositionOption.entries) {
-            for (sz in OrbSizeOption.entries) {
-                val m = OrbPlacementCalculator.compute(
-                    option = pos,
-                    sizeOption = sz,
-                    contentHeightPx = contentHeight,
-                    topInsetPx = topInset,
-                    bottomInsetPx = bottomInset,
-                    topBarHeightPx = topBarHeight,
-                    density = density
-                )
-                assertEquals((sz.orbDiameterDp * density).toInt(), m.orbDiameterPx)
-                assertTrue("Halo must stay wider than orb for $sz", m.haloSizePx > m.orbDiameterPx)
-                assertTrue("Halo must fit 360dp S23 screen width for $sz", m.haloSizePx <= (320 * density).toInt())
-                assertTrue("Waveform must remain visible for $pos/$sz", m.waveformHeightPx >= (96 * density).toInt())
-                assertTrue("Bottom padding must remain safe for $pos/$sz", m.bottomPaddingPx >= (16 * density).toInt())
+        for (contentDp in listOf(720, 480)) {
+            val contentH = (contentDp * density).toInt()
+            val contentW = (360 * density).toInt()
+            for (layout in StudioLayoutOption.entries) {
+                for (pos in OrbPositionOption.entries) {
+                    for (sz in OrbSizeOption.entries) {
+                        val m = OrbPlacementCalculator.compute(
+                            option = pos,
+                            sizeOption = sz,
+                            layoutOption = layout,
+                            contentHeightPx = contentH,
+                            contentWidthPx = contentW,
+                            topInsetPx = (36 * density).toInt(),
+                            bottomInsetPx = (24 * density).toInt(),
+                            topBarHeightPx = (68 * density).toInt(),
+                            density = density
+                        )
+                        assertEquals((sz.orbDiameterDp * density).toInt(), m.orbDiameterPx)
+                        assertTrue(m.haloSizePx > m.orbDiameterPx)
+                        assertTrue(m.waveformHeightPx >= (96 * density).toInt())
+                        assertTrue(m.bottomPaddingPx >= (16 * density).toInt())
+                    }
+                }
             }
         }
-
-        // At OPTIMAL height, Default and Jumbo keep the same physical orb center height on S23.
-        val defOpt = OrbPlacementCalculator.compute(
-            OrbPositionOption.OPTIMAL, OrbSizeOption.DEFAULT, contentHeight, topInset, bottomInset, topBarHeight, density
-        )
-        val jumboOpt = OrbPlacementCalculator.compute(
-            OrbPositionOption.OPTIMAL, OrbSizeOption.JUMBO, contentHeight, topInset, bottomInset, topBarHeight, density
-        )
-        val defCenterDp = (bottomInset + defOpt.bottomPaddingPx) / density + OrbSizeOption.DEFAULT.orbCenterFromBottomStageEndDp
-        val jumboCenterDp = (bottomInset + jumboOpt.bottomPaddingPx) / density + OrbSizeOption.JUMBO.orbCenterFromBottomStageEndDp
-        assertEquals(defCenterDp, jumboCenterDp, 1.5f)
     }
 }

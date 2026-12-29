@@ -34,6 +34,7 @@ import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.prefs.DictationMode
 import com.phonemic.handy.prefs.OrbPositionOption
 import com.phonemic.handy.prefs.OrbSizeOption
+import com.phonemic.handy.prefs.StudioLayoutOption
 import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.usb.UsbSetupBannerState
@@ -47,6 +48,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         fun onDictationModeChanged(mode: DictationMode)
         fun onOrbPositionChanged(option: OrbPositionOption)
         fun onOrbSizeChanged(option: OrbSizeOption)
+        fun onStudioLayoutChanged(option: StudioLayoutOption)
         fun onWhisperModeToggledFromSettings(enabled: Boolean)
         fun onOpenWhisperLabRequested()
         fun onConnectToggleRequested()
@@ -104,6 +106,29 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             host?.onDictationModeChanged(mode)
         }
 
+        // 2a-0. Studio Layout selector (Classic default / Full Wave / High Wave / Horizon).
+        val initialLayoutBtn = when (prefs.studioLayout) {
+            StudioLayoutOption.CLASSIC -> R.id.btnSheetLayoutClassic
+            StudioLayoutOption.FULL_WAVE -> R.id.btnSheetLayoutFullWave
+            StudioLayoutOption.HIGH_WAVE -> R.id.btnSheetLayoutHighWave
+            StudioLayoutOption.HORIZON -> R.id.btnSheetLayoutHorizon
+        }
+        binding.toggleSheetStudioLayout.check(initialLayoutBtn)
+        updateStudioLayoutDesc(prefs.studioLayout)
+
+        binding.toggleSheetStudioLayout.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val layout = when (checkedId) {
+                R.id.btnSheetLayoutFullWave -> StudioLayoutOption.FULL_WAVE
+                R.id.btnSheetLayoutHighWave -> StudioLayoutOption.HIGH_WAVE
+                R.id.btnSheetLayoutHorizon -> StudioLayoutOption.HORIZON
+                else -> StudioLayoutOption.CLASSIC
+            }
+            prefs.studioLayout = layout
+            updateStudioLayoutDesc(layout)
+            host?.onStudioLayoutChanged(layout)
+        }
+
         // 2a. Ergonomic Dictation Button Height selector (Low / Mid / Optimal / High).
         val initialOrbBtn = when (prefs.orbPosition) {
             OrbPositionOption.LOW -> R.id.btnSheetOrbLow
@@ -127,9 +152,9 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             host?.onOrbPositionChanged(option)
         }
 
-        // 2a-ii. Dictation Button Size selector (Default / Large / XL / Jumbo).
+        // 2a-ii. Dictation Button Size selector (Compact / Large / XL / Jumbo [Default]).
         val initialSizeBtn = when (prefs.orbSize) {
-            OrbSizeOption.DEFAULT -> R.id.btnSheetOrbSizeDefault
+            OrbSizeOption.COMPACT -> R.id.btnSheetOrbSizeCompact
             OrbSizeOption.LARGE -> R.id.btnSheetOrbSizeLarge
             OrbSizeOption.XL -> R.id.btnSheetOrbSizeXl
             OrbSizeOption.JUMBO -> R.id.btnSheetOrbSizeJumbo
@@ -140,10 +165,10 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         binding.toggleSheetOrbSize.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             val sizeOption = when (checkedId) {
+                R.id.btnSheetOrbSizeCompact -> OrbSizeOption.COMPACT
                 R.id.btnSheetOrbSizeLarge -> OrbSizeOption.LARGE
                 R.id.btnSheetOrbSizeXl -> OrbSizeOption.XL
-                R.id.btnSheetOrbSizeJumbo -> OrbSizeOption.JUMBO
-                else -> OrbSizeOption.DEFAULT
+                else -> OrbSizeOption.JUMBO
             }
             prefs.orbSize = sizeOption
             updateOrbSizeDesc(sizeOption)
@@ -461,10 +486,21 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
     private fun updateOrbSizeDesc(option: OrbSizeOption) {
         binding.tvSheetOrbSizeDesc.setText(
             when (option) {
-                OrbSizeOption.DEFAULT -> R.string.orb_size_desc_default
+                OrbSizeOption.COMPACT -> R.string.orb_size_desc_compact
                 OrbSizeOption.LARGE -> R.string.orb_size_desc_large
                 OrbSizeOption.XL -> R.string.orb_size_desc_xl
                 OrbSizeOption.JUMBO -> R.string.orb_size_desc_jumbo
+            }
+        )
+    }
+
+    private fun updateStudioLayoutDesc(option: StudioLayoutOption) {
+        binding.tvSheetStudioLayoutDesc.setText(
+            when (option) {
+                StudioLayoutOption.CLASSIC -> R.string.layout_desc_classic
+                StudioLayoutOption.FULL_WAVE -> R.string.layout_desc_full_wave
+                StudioLayoutOption.HIGH_WAVE -> R.string.layout_desc_high_wave
+                StudioLayoutOption.HORIZON -> R.string.layout_desc_horizon
             }
         )
     }

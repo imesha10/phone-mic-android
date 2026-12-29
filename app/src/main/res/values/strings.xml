@@ -76,14 +76,24 @@
     <string name="orb_pos_desc_high">Lower-center screen (~42% height) — great for larger hands or gripping higher up the phone.</string>
 
     <string name="settings_orb_size_title">Dictation Button Size</string>
-    <string name="orb_size_default">Default</string>
+    <string name="orb_size_compact">Compact</string>
     <string name="orb_size_large">Large</string>
     <string name="orb_size_xl">XL</string>
     <string name="orb_size_jumbo">Jumbo</string>
-    <string name="orb_size_desc_default">Default (114 dp) — original balanced button size.</string>
+    <string name="orb_size_desc_compact">Compact (114 dp) — original smaller button size.</string>
     <string name="orb_size_desc_large">Large (142 dp) — ~55% bigger touch area for easier thumb hits.</string>
     <string name="orb_size_desc_xl">XL (172 dp) — over 2× touch area, forgiving across grip shifts.</string>
-    <string name="orb_size_desc_jumbo">Jumbo (204 dp) — massive 3× thumb pad so exact position barely matters.</string>
+    <string name="orb_size_desc_jumbo">Recommended default (204 dp) — massive 3× thumb pad, effortless one-handed hold.</string>
+
+    <string name="settings_studio_layout_title">Studio Layout</string>
+    <string name="layout_classic">Classic</string>
+    <string name="layout_full_wave">Full Wave</string>
+    <string name="layout_high_wave">High Wave</string>
+    <string name="layout_horizon">Horizon</string>
+    <string name="layout_desc_classic">Current default — classic stacked view (waveform scales to fit above the orb).</string>
+    <string name="layout_desc_full_wave">Huge unshrinking ambient waveform flowing behind the orb + bottom-docked Whisper pill.</string>
+    <string name="layout_desc_high_wave">Full-size 244 dp upper waveform stage that never shrinks when raising the orb + docked Whisper pill.</string>
+    <string name="layout_desc_horizon">280 dp reactive waveform locked behind the orb\'s center with flared side wings that scale with button size.</string>
 
     <string name="settings_stop_delay_title">End-of-Recording Delay</string>
     <string name="settings_stop_delay_desc">Keeps recording briefly after you release or tap stop so trailing words never get cut off.</string>
