@@ -16,6 +16,7 @@ import android.transition.TransitionManager
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +40,7 @@ import com.phonemic.handy.prefs.AppPrefs
 import com.phonemic.handy.prefs.DictationMode
 import com.phonemic.handy.prefs.OrbPlacementCalculator
 import com.phonemic.handy.prefs.OrbPositionOption
+import com.phonemic.handy.prefs.OrbSizeOption
 import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.service.ServiceUiState
@@ -169,9 +171,11 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             ?: (resources.displayMetrics.heightPixels - lastTopInsetPx - lastBottomInsetPx).coerceAtLeast(1)
         val topBarHeightPx = binding.studioTopBar.height.takeIf { it > 0 }
             ?: (68f * density).toInt()
+        val sizeOption = prefs.orbSize
 
         val metrics = OrbPlacementCalculator.compute(
             option = prefs.orbPosition,
+            sizeOption = sizeOption,
             contentHeightPx = contentHeightPx,
             topInsetPx = lastTopInsetPx,
             bottomInsetPx = lastBottomInsetPx,
@@ -181,7 +185,19 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
 
         val currentPad = binding.studioBottomStage.paddingBottom
         val waveLp = binding.voiceWaveform.layoutParams
-        val changed = currentPad != metrics.bottomPaddingPx || waveLp.height != metrics.waveformHeightPx
+        val haloLp = binding.orbHaloContainer.layoutParams
+        val orbLp = binding.btnHeroDictate.layoutParams
+        val iconLp = binding.ivHeroIcon.layoutParams
+        val whisperLp = binding.btnWhisperToggle.layoutParams as ViewGroup.MarginLayoutParams
+        val hintLp = binding.tvOrbHint.layoutParams as ViewGroup.MarginLayoutParams
+
+        val changed = currentPad != metrics.bottomPaddingPx ||
+            waveLp.height != metrics.waveformHeightPx ||
+            haloLp.width != metrics.haloSizePx ||
+            orbLp.width != metrics.orbDiameterPx ||
+            iconLp.width != metrics.iconSizePx ||
+            whisperLp.bottomMargin != metrics.whisperBottomMarginPx ||
+            hintLp.topMargin != metrics.hintTopMarginPx
         if (!changed) return
 
         if (animate && binding.layoutStudio.isLaidOut) {
@@ -196,6 +212,31 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             waveLp.height = metrics.waveformHeightPx
             binding.voiceWaveform.layoutParams = waveLp
         }
+        if (haloLp.width != metrics.haloSizePx || haloLp.height != metrics.haloSizePx) {
+            haloLp.width = metrics.haloSizePx
+            haloLp.height = metrics.haloSizePx
+            binding.orbHaloContainer.layoutParams = haloLp
+        }
+        if (orbLp.width != metrics.orbDiameterPx || orbLp.height != metrics.orbDiameterPx) {
+            orbLp.width = metrics.orbDiameterPx
+            orbLp.height = metrics.orbDiameterPx
+            binding.btnHeroDictate.layoutParams = orbLp
+            binding.btnHeroDictate.radius = metrics.orbDiameterPx * 0.5f
+        }
+        if (iconLp.width != metrics.iconSizePx || iconLp.height != metrics.iconSizePx) {
+            iconLp.width = metrics.iconSizePx
+            iconLp.height = metrics.iconSizePx
+            binding.ivHeroIcon.layoutParams = iconLp
+        }
+        if (whisperLp.bottomMargin != metrics.whisperBottomMarginPx) {
+            whisperLp.bottomMargin = metrics.whisperBottomMarginPx
+            binding.btnWhisperToggle.layoutParams = whisperLp
+        }
+        if (hintLp.topMargin != metrics.hintTopMarginPx) {
+            hintLp.topMargin = metrics.hintTopMarginPx
+            binding.tvOrbHint.layoutParams = hintLp
+        }
+        binding.orbHalo.setOrbDiameterDp(sizeOption.orbDiameterDp)
     }
 
     private fun applyThemePalette(palette: ThemePalette) {
@@ -883,6 +924,10 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     }
 
     override fun onOrbPositionChanged(option: OrbPositionOption) {
+        applyOrbPlacement(animate = true)
+    }
+
+    override fun onOrbSizeChanged(option: OrbSizeOption) {
         applyOrbPlacement(animate = true)
     }
 

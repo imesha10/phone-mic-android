@@ -33,6 +33,7 @@ import com.phonemic.handy.prefs.AppPrefs
 import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.prefs.DictationMode
 import com.phonemic.handy.prefs.OrbPositionOption
+import com.phonemic.handy.prefs.OrbSizeOption
 import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.usb.UsbSetupBannerState
@@ -45,6 +46,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         fun onThemePaletteChanged(palette: ThemePalette)
         fun onDictationModeChanged(mode: DictationMode)
         fun onOrbPositionChanged(option: OrbPositionOption)
+        fun onOrbSizeChanged(option: OrbSizeOption)
         fun onWhisperModeToggledFromSettings(enabled: Boolean)
         fun onOpenWhisperLabRequested()
         fun onConnectToggleRequested()
@@ -123,6 +125,29 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             prefs.orbPosition = option
             updateOrbPositionDesc(option)
             host?.onOrbPositionChanged(option)
+        }
+
+        // 2a-ii. Dictation Button Size selector (Default / Large / XL / Jumbo).
+        val initialSizeBtn = when (prefs.orbSize) {
+            OrbSizeOption.DEFAULT -> R.id.btnSheetOrbSizeDefault
+            OrbSizeOption.LARGE -> R.id.btnSheetOrbSizeLarge
+            OrbSizeOption.XL -> R.id.btnSheetOrbSizeXl
+            OrbSizeOption.JUMBO -> R.id.btnSheetOrbSizeJumbo
+        }
+        binding.toggleSheetOrbSize.check(initialSizeBtn)
+        updateOrbSizeDesc(prefs.orbSize)
+
+        binding.toggleSheetOrbSize.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val sizeOption = when (checkedId) {
+                R.id.btnSheetOrbSizeLarge -> OrbSizeOption.LARGE
+                R.id.btnSheetOrbSizeXl -> OrbSizeOption.XL
+                R.id.btnSheetOrbSizeJumbo -> OrbSizeOption.JUMBO
+                else -> OrbSizeOption.DEFAULT
+            }
+            prefs.orbSize = sizeOption
+            updateOrbSizeDesc(sizeOption)
+            host?.onOrbSizeChanged(sizeOption)
         }
 
         // 2b. End-of-Recording Stop Delay slider (0.00 s .. 3.00 s in exact 0.25 s steps).
@@ -429,6 +454,17 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
                 OrbPositionOption.MID -> R.string.orb_pos_desc_mid
                 OrbPositionOption.OPTIMAL -> R.string.orb_pos_desc_optimal
                 OrbPositionOption.HIGH -> R.string.orb_pos_desc_high
+            }
+        )
+    }
+
+    private fun updateOrbSizeDesc(option: OrbSizeOption) {
+        binding.tvSheetOrbSizeDesc.setText(
+            when (option) {
+                OrbSizeOption.DEFAULT -> R.string.orb_size_desc_default
+                OrbSizeOption.LARGE -> R.string.orb_size_desc_large
+                OrbSizeOption.XL -> R.string.orb_size_desc_xl
+                OrbSizeOption.JUMBO -> R.string.orb_size_desc_jumbo
             }
         )
     }

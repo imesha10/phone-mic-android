@@ -75,6 +75,16 @@
     <string name="orb_pos_desc_optimal">Recommended for Galaxy S23 (~35% height) — rests naturally under your thumb with zero downward curl.</string>
     <string name="orb_pos_desc_high">Lower-center screen (~42% height) — great for larger hands or gripping higher up the phone.</string>
 
+    <string name="settings_orb_size_title">Dictation Button Size</string>
+    <string name="orb_size_default">Default</string>
+    <string name="orb_size_large">Large</string>
+    <string name="orb_size_xl">XL</string>
+    <string name="orb_size_jumbo">Jumbo</string>
+    <string name="orb_size_desc_default">Default (114 dp) — original balanced button size.</string>
+    <string name="orb_size_desc_large">Large (142 dp) — ~55% bigger touch area for easier thumb hits.</string>
+    <string name="orb_size_desc_xl">XL (172 dp) — over 2× touch area, forgiving across grip shifts.</string>
+    <string name="orb_size_desc_jumbo">Jumbo (204 dp) — massive 3× thumb pad so exact position barely matters.</string>
+
     <string name="settings_stop_delay_title">End-of-Recording Delay</string>
     <string name="settings_stop_delay_desc">Keeps recording briefly after you release or tap stop so trailing words never get cut off.</string>
     <string name="stop_delay_off">Off (0.0 s)</string>

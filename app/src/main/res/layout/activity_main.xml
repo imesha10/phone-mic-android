@@ -241,8 +241,9 @@
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <!-- Bigger 114 dp Hero Dictate Orb with Pulsing Halo & Dead-Center Icon -->
+                <!-- Hero Dictate Orb with Pulsing Halo & Dead-Center Icon (dynamically resizable) -->
                 <FrameLayout
+                    android:id="@+id/orbHaloContainer"
                     android:layout_width="224dp"
                     android:layout_height="224dp"
                     android:clipChildren="false"

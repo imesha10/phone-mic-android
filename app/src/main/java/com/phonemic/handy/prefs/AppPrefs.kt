@@ -53,22 +53,58 @@ enum class OrbPositionOption(val key: String, val centerHeightFraction: Float) {
     }
 }
 
+/**
+ * Selectable sizes for the Hero Dictate Orb so users can test larger touch targets.
+ * DEFAULT (114 dp) preserves the exact original button size until the user changes it.
+ */
+enum class OrbSizeOption(
+    val key: String,
+    val orbDiameterDp: Float,
+    val iconSizeDp: Float,
+    val haloSizeDp: Float,
+    val whisperBottomMarginDp: Float,
+    val hintTopMarginDp: Float
+) {
+    DEFAULT("default", 114f, 46f, 224f, -8f, -20f),
+    LARGE("large", 142f, 56f, 248f, -8f, -18f),
+    XL("xl", 172f, 66f, 268f, -6f, -16f),
+    JUMBO("jumbo", 204f, 76f, 288f, -4f, -14f);
+
+    /** Intrinsic height of studioBottomStage (Whisper pill 40dp + margin + halo + overlapping hint). */
+    val bottomStageIntrinsicHeightDp: Float
+        get() = 40f + whisperBottomMarginDp + haloSizeDp
+
+    /** Distance from bottom of studioBottomStage's inner content to the center of the orb. */
+    val orbCenterFromBottomStageEndDp: Float
+        get() = haloSizeDp * 0.5f
+
+    companion object {
+        fun fromKey(key: String?): OrbSizeOption {
+            return entries.firstOrNull { it.key == key } ?: DEFAULT
+        }
+    }
+}
+
 data class OrbPlacementMetrics(
     val bottomPaddingPx: Int,
-    val waveformHeightPx: Int
+    val waveformHeightPx: Int,
+    val orbDiameterPx: Int,
+    val iconSizePx: Int,
+    val haloSizePx: Int,
+    val whisperBottomMarginPx: Int,
+    val hintTopMarginPx: Int
 )
 
 object OrbPlacementCalculator {
     private const val MIN_BOTTOM_PADDING_DP = 16f
     private const val CLASSIC_LOW_PADDING_DP = 24f
-    private const val ORB_CENTER_FROM_BOTTOM_STAGE_END_DP = 112f // Half of 224 dp halo FrameLayout
-    private const val BOTTOM_STAGE_INTRINSIC_HEIGHT_DP = 256f // Whisper pill + halo + overlapping hint
     private const val CENTER_STAGE_CHROME_DP = 76f // Title + subtitle + margins around waveform
-    private const val MIN_WAVEFORM_HEIGHT_DP = 112f
+    private const val MIN_WAVEFORM_HEIGHT_DP = 96f
     private const val MAX_WAVEFORM_HEIGHT_DP = 244f
 
     fun compute(
         option: OrbPositionOption,
+        sizeOption: OrbSizeOption = OrbSizeOption.DEFAULT,
         contentHeightPx: Int,
         topInsetPx: Int,
         bottomInsetPx: Int,
@@ -78,8 +114,8 @@ object OrbPlacementCalculator {
         val safeDensity = density.coerceAtLeast(0.5f)
         val minPadPx = (MIN_BOTTOM_PADDING_DP * safeDensity).toInt()
         val classicPadPx = (CLASSIC_LOW_PADDING_DP * safeDensity).toInt()
-        val orbOffsetPx = ORB_CENTER_FROM_BOTTOM_STAGE_END_DP * safeDensity
-        val bottomIntrinsicPx = (BOTTOM_STAGE_INTRINSIC_HEIGHT_DP * safeDensity).toInt()
+        val orbOffsetPx = sizeOption.orbCenterFromBottomStageEndDp * safeDensity
+        val bottomIntrinsicPx = (sizeOption.bottomStageIntrinsicHeightDp * safeDensity).toInt()
         val centerChromePx = (CENTER_STAGE_CHROME_DP * safeDensity).toInt()
         val minWavePx = (MIN_WAVEFORM_HEIGHT_DP * safeDensity).toInt()
         val maxWavePx = (MAX_WAVEFORM_HEIGHT_DP * safeDensity).toInt()
@@ -104,7 +140,12 @@ object OrbPlacementCalculator {
 
         return OrbPlacementMetrics(
             bottomPaddingPx = bottomPaddingPx,
-            waveformHeightPx = waveformHeightPx
+            waveformHeightPx = waveformHeightPx,
+            orbDiameterPx = (sizeOption.orbDiameterDp * safeDensity).toInt(),
+            iconSizePx = (sizeOption.iconSizeDp * safeDensity).toInt(),
+            haloSizePx = (sizeOption.haloSizeDp * safeDensity).toInt(),
+            whisperBottomMarginPx = (sizeOption.whisperBottomMarginDp * safeDensity).toInt(),
+            hintTopMarginPx = (sizeOption.hintTopMarginDp * safeDensity).toInt()
         )
     }
 }
@@ -135,6 +176,10 @@ class AppPrefs(context: Context) {
     var orbPosition: OrbPositionOption
         get() = OrbPositionOption.fromKey(prefs.getString(KEY_ORB_POSITION, null))
         set(value) = prefs.edit().putString(KEY_ORB_POSITION, value.key).apply()
+
+    var orbSize: OrbSizeOption
+        get() = OrbSizeOption.fromKey(prefs.getString(KEY_ORB_SIZE, null))
+        set(value) = prefs.edit().putString(KEY_ORB_SIZE, value.key).apply()
 
     /** Extra tail recording time (ms) after releasing Hold-to-Talk or tapping Stop (0..3000 ms). */
     var stopDelayMs: Int
@@ -215,6 +260,7 @@ class AppPrefs(context: Context) {
         private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
         private const val KEY_DICTATION_MODE = "dictation_mode"
         private const val KEY_ORB_POSITION = "orb_position"
+        private const val KEY_ORB_SIZE = "orb_size"
         private const val KEY_STOP_DELAY_MS = "stop_delay_ms"
         private const val KEY_DISMISSED_ADB_TIMEOUT_TIP = "dismissed_adb_timeout_tip"
         private const val KEY_HAS_COMPLETED_SETUP = "has_completed_setup"

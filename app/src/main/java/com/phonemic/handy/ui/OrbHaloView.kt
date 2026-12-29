@@ -26,6 +26,7 @@ class OrbHaloView @JvmOverloads constructor(
     private val density = resources.displayMetrics.density
     private var palette: ThemePalette = ThemePalettes.AURORA
     private var whisperMode = false
+    private var orbDiameterDp = 114f
 
     private val bloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -68,6 +69,14 @@ class OrbHaloView @JvmOverloads constructor(
     fun setWhisperMode(enabled: Boolean) {
         whisperMode = enabled
         startIfNeeded()
+    }
+
+    fun setOrbDiameterDp(diameterDp: Float) {
+        val clamped = diameterDp.coerceIn(72f, 240f)
+        if (orbDiameterDp != clamped) {
+            orbDiameterDp = clamped
+            invalidate()
+        }
     }
 
     fun setOrbState(connected: Boolean, active: Boolean, searching: Boolean = false) {
@@ -149,8 +158,8 @@ class OrbHaloView @JvmOverloads constructor(
         val cx = w * 0.5f
         val cy = h * 0.5f
         val maxR = (minOf(w, h) * 0.5f).coerceAtLeast(2f)
-        // Orb is 114 dp diameter -> 57 dp radius.
-        val baseOrbR = minOf(57f * density, maxR * 0.60f)
+        // Match the live orb radius (default 114 dp -> 57 dp, up to 204 dp -> 102 dp).
+        val baseOrbR = minOf((orbDiameterDp * 0.5f) * density, maxR * 0.80f)
 
         val readyAccent = if (whisperMode) {
             ColorUtils.blendARGB(palette.orbReadyStart, palette.whisperAccent, 0.55f)
