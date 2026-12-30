@@ -327,5 +327,16 @@ class DictationOutboxTest {
         assertFalse(outbox.isBusy)
         outbox.onConnected(DictationInfo(7, 20_000))
         assertEquals("finish#7", send())
+
+        // The same for one from the PC that the user ended here.
+        outbox.onDictationStart(8, 0)
+        outbox.onDisconnected()
+        outbox.finishPcDictation()
+        outbox.dropDictation()
+        assertFalse(outbox.hasUnsentStop())
+        assertFalse(outbox.isBusy)
+        outbox.onConnected(DictationInfo(8, 20_000))
+        assertEquals("finish#8", send())
+        assertNull(outbox.running)
     }
 }

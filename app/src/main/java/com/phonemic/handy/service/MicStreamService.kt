@@ -382,7 +382,8 @@ class MicStreamService : Service() {
                 cancelOfflineRecoveryTimeout()
                 _uiState.update { it.withoutDictation() }
             }
-            running.startedOnPc && state.dictationStartedElapsedMs != running.startedAtMs -> {
+            running.startedOnPc &&
+                !(state.dictationFromPc && state.dictationStartedElapsedMs == running.startedAtMs) -> {
                 cancelPendingStop()
                 _uiState.update {
                     it.withoutDictation().copy(

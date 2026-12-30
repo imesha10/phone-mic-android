@@ -295,13 +295,14 @@ class DictationOutbox(
     /** Gives up on the current dictation after too long without a connection. */
     fun dropDictation() {
         synchronized(lock) {
-            queue.removeAll { it.take != null }
+            queue.removeAll { it.take != null || it.isStop }
             val current = take ?: return
             current.dropped = true
-            if (current.startedOnPc || current.id == null) {
+            if (current.id == null || (current.startedOnPc && !current.finishRequested)) {
                 take = null
             } else {
-                // If the PC is still recording it once we're back, it's told to stop.
+                // The user is done with it. If the PC is still recording it once we're back, it's
+                // told to stop.
                 current.stopped = true
                 current.stopSent = true
                 current.takesAudio = false

@@ -70,10 +70,10 @@ jobs:
           HANDY_TEST_SERVER: 127.0.0.1:7000
         run: ./gradlew testDebugUnitTest --stacktrace
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
           name: reports-build-machine
-          path: app/build/reports
+          path: app/build/test-results
 
   emulator:
     needs: handy-server
