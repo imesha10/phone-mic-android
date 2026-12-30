@@ -1,0 +1,178 @@
+package com.phonemic.handy
+
+import android.Manifest
+import android.graphics.Bitmap
+import android.os.Build
+import android.view.View
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import com.phonemic.handy.net.Refusal
+import com.phonemic.handy.pairing.Pairing
+import com.phonemic.handy.pairing.PairingState
+import com.phonemic.handy.pairing.PairingStore
+import com.phonemic.handy.protocol.Protocol
+import com.phonemic.handy.prefs.AppPrefs
+import com.phonemic.handy.service.MicStreamService
+import com.phonemic.handy.service.ServiceConnectionStatus
+import com.phonemic.handy.ui.PairingBottomSheet
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/** Uses the app like a person would, with Handy at the other end of the "USB cable". */
+@RunWith(AndroidJUnit4::class)
+class PhoneMicAppTest {
+    @get:Rule
+    val permissions: GrantPermissionRule = GrantPermissionRule.grant(
+        *listOfNotNull(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }
+        ).toTypedArray()
+    )
+
+    private lateinit var handy: HandyServer
+    private lateinit var usb: Proxy
+    private lateinit var app: ActivityScenario<MainActivity>
+    private val store = PairingStore(ApplicationProvider.getApplicationContext())
+    private val state get() = MicStreamService.uiState.value
+
+    @Before
+    fun setUp() {
+        handy = HandyServer()
+        usb = Proxy(handy.route, Protocol.DEFAULT_TCP_PORT)
+        store.forget()
+        AppPrefs(ApplicationProvider.getApplicationContext()).hasCompletedSetup = false
+        app = ActivityScenario.launch(MainActivity::class.java)
+    }
+
+    @After
+    fun tearDown() {
+        if (::app.isInitialized) app.close()
+        if (::usb.isInitialized) usb.close()
+        if (::handy.isInitialized) handy.close()
+    }
+
+    private fun <T> onScreen(block: (MainActivity) -> T): T {
+        var result: Result<T>? = null
+        app.onActivity { result = runCatching { block(it) } }
+        return result!!.getOrThrow()
+    }
+
+    private fun MainActivity.sheet(): View? =
+        supportFragmentManager.findFragmentByTag(PairingBottomSheet.TAG)?.view
+
+    private fun textOf(id: Int): String = onScreen { it.findViewById<TextView>(id).text.toString() }
+    private fun string(id: Int): String = onScreen { it.getString(id) }
+    private fun tap(id: Int) = onScreen { it.findViewById<View>(id).performClick() }
+
+    private fun screenshot(name: String) {
+        val folder = InstrumentationRegistry.getArguments().getString("additionalTestOutputDir") ?: return
+        Thread.sleep(700) // Animations.
+        val image = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: return
+        File(folder).mkdirs()
+        File(folder, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun pair() {
+        assertEquals(string(R.string.setup_pair_button), textOf(R.id.btnSetupConnect))
+        tap(R.id.btnSetupConnect)
+        waitFor("the search") { onScreen { it.sheet() } != null }
+        screenshot("1-searching")
+
+        handy.tell("pair")
+        waitFor("the code") { Pairing.state.value is PairingState.Comparing }
+        val code = handy.pairing.getString("code")
+        waitFor("the same code") {
+            onScreen { it.sheet()?.findViewById<TextView>(R.id.tvPairingCode)?.text?.toString() } ==
+                "${code.take(3)} ${code.drop(3)}"
+        }
+        screenshot("2-code")
+        onScreen { it.sheet()!!.findViewById<View>(R.id.btnPairingAction).performClick() }
+        waitFor("the confirmation") { (Pairing.state.value as? PairingState.Comparing)?.confirmed == true }
+        screenshot("3-confirmed")
+        assertNull(store.pc)
+
+        handy.tell("confirm")
+        waitFor("the connection") { state.status == ServiceConnectionStatus.CONNECTED_USB }
+        assertNotNull(store.pc)
+        assertEquals("usb", handy.status.getString("connected_via"))
+        waitFor("the sheet to go away") { onScreen { it.sheet() } == null }
+        screenshot("4-ready")
+    }
+
+    @Test
+    fun pairsDictatesAndSurvivesALostConnection() {
+        pair()
+
+        // Started on the PC, ended on the phone.
+        Thread.sleep(1_000)
+        handy.tell("start 0")
+        waitFor("the PC's dictation") { state.isDictating && state.dictationFromPc }
+        assertEquals(string(R.string.orb_hint_tap_active), textOf(R.id.tvOrbHint))
+        Thread.sleep(1_000)
+        screenshot("5-dictating-from-pc")
+        tap(R.id.btnHeroDictate)
+        waitFor("the end of it") { handy.triggers == listOf("Finish") }
+        waitFor("the phone to show that") { !state.isDictating }
+        val heard = handy.recordedFrames.size
+        // About 2 seconds and the end-of-recording delay, plus half a second from before the start.
+        assertTrue("$heard frames", heard in 60..400)
+
+        // Started on the phone, with the cable pulled out in the middle.
+        tap(R.id.btnHeroDictate)
+        waitFor("the phone's dictation") { handy.triggers.last() == "Start" }
+        assertTrue(state.isDictating && !state.dictationFromPc)
+        Thread.sleep(500)
+        usb.interrupt()
+        waitFor("the outage") { !state.isConnected }
+        waitFor("a new connection") { state.isConnected }
+        assertTrue(state.isDictating)
+        tap(R.id.btnHeroDictate)
+        waitFor("the stop") { handy.triggers.last() == "Stop" }
+        waitFor("the phone to show it") { !state.isDictating }
+
+        // Nothing is sent for a dictation while muted.
+        tap(R.id.btnStudioMute)
+        waitFor("mute") { state.isMuted }
+        handy.tell("start 0")
+        Thread.sleep(500)
+        assertTrue(!state.isDictating)
+        handy.tell("stop")
+        assertEquals(emptyList<Int>(), handy.recordedFrames)
+    }
+
+    @Test
+    fun refusesAnotherPcAndNoticesWhenThePcForgotIt() {
+        pair()
+
+        usb.close()
+        HandyServer().use { fake ->
+            Proxy(fake.route, Protocol.DEFAULT_TCP_PORT).use {
+                waitFor("the refusal") { state.refusal == Refusal.WRONG_PC }
+                assertEquals(string(R.string.refusal_wrong_pc), textOf(R.id.tvStudioState))
+                screenshot("6-wrong-pc")
+                assertTrue(fake.status.isNull("connected_via"))
+            }
+        }
+
+        usb = Proxy(handy.route, Protocol.DEFAULT_TCP_PORT)
+        waitFor("the right PC") { state.isConnected }
+        assertNull(state.refusal)
+        handy.tell("unpair")
+        waitFor("the phone to notice") { state.refusal == Refusal.NOT_PAIRED && !state.isActive }
+        assertNull(store.pc)
+        waitFor("the way out") { textOf(R.id.tvOrbHint) == string(R.string.orb_hint_pair) }
+        screenshot("7-forgotten")
+    }
+}

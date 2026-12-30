@@ -4,8 +4,8 @@ import com.phonemic.handy.audio.AudioCaptureEngine
 import com.phonemic.handy.audio.WhisperConfig
 import com.phonemic.handy.audio.WhisperDspProcessor
 import com.phonemic.handy.audio.WhisperPreset
-import com.phonemic.handy.net.OutboundPacket
-import com.phonemic.handy.net.OutboundSpool
+import com.phonemic.handy.net.PcFinder
+import com.phonemic.handy.protocol.FrameReader
 import com.phonemic.handy.protocol.Protocol
 import kotlin.math.PI
 import kotlin.math.sin
@@ -14,19 +14,24 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
+import java.net.SocketTimeoutException
 
 class ProtocolTest {
 
     @Test
     fun frameRoundTripPreservesBigEndianHeaderAndPayload() {
         val out = ByteArrayOutputStream()
-        val payload = Protocol.buildControlPayload(Protocol.CMD_TRIGGER_TOGGLE)
+        val payload = Protocol.buildControl(Protocol.CMD_DICTATION_FINISH, 7L)
         Protocol.writeFrame(out, Protocol.FRAME_CONTROL, payload)
 
         val encoded = out.toByteArray()
@@ -37,10 +42,10 @@ class ProtocolTest {
             (encoded[4].toInt() and 0xFF)
         assertEquals(payload.size, encodedLen)
 
-        val decoded = Protocol.readFrame(ByteArrayInputStream(encoded))
+        val decoded = FrameReader(ByteArrayInputStream(encoded)).readFrame()
         assertEquals(Protocol.FRAME_CONTROL, decoded.type)
         assertArrayEquals(payload, decoded.payload)
-        assertEquals(Protocol.CMD_TRIGGER_TOGGLE, Protocol.parseControlCmd(decoded.payload))
+        assertEquals(Protocol.Control(Protocol.CMD_DICTATION_FINISH, 7L), Protocol.parseControl(decoded.payload))
     }
 
     @Test
@@ -64,7 +69,7 @@ class ProtocolTest {
             ((oversized ushr 8) and 0xFF).toByte(),
             (oversized and 0xFF).toByte()
         )
-        Protocol.readFrame(ByteArrayInputStream(header))
+        FrameReader(ByteArrayInputStream(header)).readFrame()
     }
 
     @Test
@@ -73,7 +78,7 @@ class ProtocolTest {
         assertEquals(Protocol.DISCOVERY_MAGIC, discover.getString("magic"))
         assertEquals("discover", discover.getString("type"))
 
-        val offerJson = """{"magic":"HANDY_PHONE_MIC_V1","type":"offer","tcp_port":55123,"host_name":"DESKTOP-1","auth_required":false}"""
+        val offerJson = """{"magic":"HANDY_PHONE_MIC_V1","type":"offer","tcp_port":55123,"host_name":"DESKTOP-1"}"""
         val offerBytes = offerJson.toByteArray(Charsets.UTF_8)
         val offer = Protocol.parseDiscoveryOffer("192.168.1.42", offerBytes, offerBytes.size)
         assertNotNull(offer)
@@ -81,19 +86,78 @@ class ProtocolTest {
         assertEquals(55123, offer.tcpPort)
         assertEquals("DESKTOP-1", offer.hostName)
 
-        val hello = JSONObject(String(Protocol.buildHelloPayload("Galaxy S23", "usb", ""), Charsets.UTF_8))
-        assertEquals(1, hello.getInt("version"))
+        val version = JSONObject(String(Protocol.buildVersionHello(), Charsets.UTF_8))
+        assertEquals(2, version.getInt("version"))
+        assertEquals("Nothing about this phone may be sent unencrypted", 1, version.length())
+
+        val hello = JSONObject(String(Protocol.buildHello("connect", "Galaxy S23", "usb"), Charsets.UTF_8))
+        assertEquals("connect", hello.getString("mode"))
         assertEquals("Galaxy S23", hello.getString("device_name"))
         assertEquals("usb", hello.getString("transport"))
         assertEquals(48000, hello.getInt("sample_rate"))
         assertEquals(1, hello.getInt("channels"))
         assertEquals("i16le", hello.getString("format"))
-        assertEquals("", hello.getString("pin"))
 
-        val ack = Protocol.parseHelloAck("""{"ok":true,"host_name":"DESKTOP-1","error":null}""".toByteArray(Charsets.UTF_8))
-        assertNotNull(ack)
-        assertTrue(ack!!.ok)
-        assertNull(ack.error)
+        val ack = Protocol.parseHelloAck(
+            """{"ok":true,"host_name":"DESK\nTOP-1","error":null,"dictation":{"id":7,"age_ms":120}}""".toByteArray()
+        )
+        assertEquals(Protocol.HelloAck(true, "DESKTOP-1", null, Protocol.DictationInfo(7L, 120L)), ack)
+        val idle = Protocol.parseHelloAck("""{"ok":true,"host_name":"","dictation":null}""".toByteArray())
+        assertEquals(Protocol.HelloAck(true, "Handy PC", null, null), idle)
+    }
+
+    @Test
+    fun versionAckOfAnOlderHandyHasNoVersion() {
+        val old = Protocol.parseVersionAck("""{"ok":false,"host_name":"DESKTOP-1","error":"unsupported"}""".toByteArray())
+        assertEquals(Protocol.VersionAck(false, null, "unsupported"), old)
+        assertNull(Protocol.parseVersionAck("not json".toByteArray()))
+    }
+
+    @Test
+    fun readsFramesThatArriveInPiecesWithTimeoutsInBetween() {
+        val sent = ByteArrayOutputStream()
+        val control = Protocol.buildControl(Protocol.CMD_SWITCH_TO_USB)
+        Protocol.writeFrame(sent, Protocol.FRAME_CONTROL, control)
+        Protocol.writeFrame(sent, Protocol.FRAME_PONG, ByteArray(0))
+        Protocol.writeFrame(sent, Protocol.FRAME_PING, Protocol.encodeTimestampBe(42L))
+
+        // One byte at a time, and nothing for a while after each of them.
+        val bytes = ByteArrayInputStream(sent.toByteArray())
+        var stalled = false
+        val reader = FrameReader(object : InputStream() {
+            override fun read(): Int = throw UnsupportedOperationException()
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                stalled = !stalled
+                if (stalled) throw SocketTimeoutException()
+                return bytes.read(b, off, 1)
+            }
+        })
+        val received = mutableListOf<Protocol.Frame>()
+        while (received.size < 3) {
+            try {
+                reader.readSome()?.let(received::add)
+            } catch (_: SocketTimeoutException) {
+            }
+        }
+        assertEquals(
+            listOf(
+                Protocol.Frame(Protocol.FRAME_CONTROL, control),
+                Protocol.Frame(Protocol.FRAME_PONG, ByteArray(0)),
+                Protocol.Frame(Protocol.FRAME_PING, Protocol.encodeTimestampBe(42L))
+            ),
+            received
+        )
+        assertThrows(EOFException::class.java) { while (true) try { reader.readSome() } catch (_: SocketTimeoutException) {} }
+    }
+
+    @Test
+    fun broadcastsReachTheWholeSubnet() {
+        fun broadcast(ip: String, prefix: Int) =
+            InetAddress.getByAddress(PcFinder.subnetBroadcast(InetAddress.getByName(ip).address, prefix)).hostAddress
+        assertEquals("192.168.1.255", broadcast("192.168.1.42", 24))
+        assertEquals("10.0.3.255", broadcast("10.0.1.7", 22))
+        assertEquals("172.31.255.255", broadcast("172.16.0.1", 12))
+        assertEquals("192.168.1.47", broadcast("192.168.1.42", 28))
     }
 
     @Test
@@ -166,45 +230,5 @@ class ProtocolTest {
         val silentTel = dsp.processFrame(silent, silent.size, cfg, applyToPcm = true, seq = 99L)
         assertEquals(0f, AudioCaptureEngine.computeNormalizedRms(silent, silent.size), 1e-6f)
         assertTrue(!silentTel.gateOpen)
-    }
-
-    @Test
-    fun outboundSpoolPreservesProtectedTakeAndOrdersControlsAcrossReconnect() {
-        val spool = OutboundSpool(idleMaxAudioFrames = 4, protectedMaxAudioFrames = 100)
-
-        // 1. Idle audio trims tightly to 4 frames (80 ms).
-        repeat(10) { idx ->
-            spool.enqueueAudio(byteArrayOf(idx.toByte()), protect = false)
-        }
-        assertEquals(0, spool.bufferedProtectedAudioMs())
-
-        // 2. Protected dictation audio + trailing stop survive alongside idle audio.
-        repeat(6) { idx ->
-            spool.enqueueAudio(byteArrayOf((100 + idx).toByte()), protect = true)
-        }
-        spool.enqueueControl(Protocol.CMD_TRIGGER_STOP, protect = true)
-        assertEquals(6 * Protocol.FRAME_DURATION_MS, spool.bufferedProtectedAudioMs())
-        assertTrue(spool.hasProtectedData())
-        assertTrue(spool.hasPendingStop())
-
-        // 3. Prepare for reconnect: strips stale idle frames and prepends idempotent trigger_start.
-        spool.prepareForReconnect(isActivelyDictating = false)
-
-        val first = spool.takeNext(0L)
-        assertTrue(first is OutboundPacket.Control && first.cmd == Protocol.CMD_TRIGGER_START)
-
-        // Simulate write failure on first audio frame -> requeueFront preserves exact order!
-        val frame0 = spool.takeNext(0L) as OutboundPacket.Audio
-        assertEquals(100.toByte(), frame0.bytes[0])
-        spool.requeueFront(frame0)
-
-        val replayed = (0 until 6).map { (spool.takeNext(0L) as OutboundPacket.Audio).bytes[0].toInt() }
-        assertEquals(listOf(100, 101, 102, 103, 104, 105), replayed)
-
-        val stop = spool.takeNext(0L)
-        assertTrue(stop is OutboundPacket.Control && stop.cmd == Protocol.CMD_TRIGGER_STOP)
-        assertNull(spool.takeNext(0L))
-        assertEquals(0, spool.bufferedProtectedAudioMs())
-        assertTrue(!spool.hasProtectedData())
     }
 }

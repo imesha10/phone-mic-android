@@ -1,0 +1,110 @@
+name: "Tests"
+
+# Also runs this app against Handy's real connection code, on the build machine
+# and on emulators, so that a change to one app can't quietly break the other.
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HANDY_REPO: ${{ github.repository_owner }}/Handy
+
+jobs:
+  handy-server:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Use Handy's branch of the same name if there is one
+        id: handy
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if git ls-remote --exit-code --heads "https://github.com/$HANDY_REPO" "refs/heads/$BRANCH" && [ "$BRANCH" != main ]; then
+            echo "ref=$BRANCH" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=remote-mic" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.HANDY_REPO }}
+          ref: ${{ steps.handy.outputs.ref }}
+          path: handy
+
+      - name: Check that both apps follow the same protocol
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/PROTOCOL.md?ref=$GITHUB_SHA" > PROTOCOL.md
+          diff --strip-trailing-cr PROTOCOL.md handy/PROTOCOL.md
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "handy/tests/remote-mic"
+
+      - run: cargo build --manifest-path handy/tests/remote-mic/Cargo.toml
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: handy-server
+          path: handy/tests/remote-mic/target/debug/remote-mic-test-server
+          retention-days: 1
+
+  build-machine:
+    needs: handy-server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Run the tests
+        env:
+          HANDY_TEST_SERVER: 127.0.0.1:7000
+        run: ./gradlew testDebugUnitTest --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: reports-build-machine
+          path: app/build/reports
+
+  emulator:
+    needs: handy-server
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [31, 35]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run the tests on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          # 10.0.2.2 is this machine, as seen from the emulator.
+          script: ./gradlew connectedDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.handyTestServer=10.0.2.2:7000
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-emulator-${{ matrix.api-level }}
+          path: |
+            app/build/reports
+            app/build/outputs/androidTest-results
+            app/build/outputs/connected_android_test_additional_output

@@ -1,0 +1,28 @@
+name: "Prepare the tests"
+description: "Installs Java and Gradle, and starts Handy's test server on port 7000"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: "17"
+
+    - uses: gradle/actions/setup-gradle@v4
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: handy-server
+        path: ${{ runner.temp }}/handy-server
+
+    - name: Start Handy's test server
+      shell: bash
+      run: |
+        set -euo pipefail
+        chmod +x ./gradlew "$RUNNER_TEMP/handy-server/remote-mic-test-server"
+        command -v socat || { sudo apt-get update -qq; sudo apt-get install -y -qq socat; }
+        cd "$RUNNER_TEMP/handy-server"
+        # Every connection gets a PC of its own, which has never been paired.
+        printf '#!/bin/sh\nexec ./remote-mic-test-server "$(mktemp -d)"\n' > new-pc.sh
+        chmod +x new-pc.sh
+        nohup socat TCP-LISTEN:7000,bind=127.0.0.1,fork,reuseaddr EXEC:./new-pc.sh > server.log 2>&1 &
