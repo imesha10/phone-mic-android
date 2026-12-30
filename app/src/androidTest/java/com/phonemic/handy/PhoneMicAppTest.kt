@@ -1,8 +1,10 @@
 package com.phonemic.handy
 
 import android.Manifest
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.SystemClock
 import android.view.View
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
@@ -10,6 +12,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import com.phonemic.handy.net.DictationOutbox
 import com.phonemic.handy.net.Refusal
 import com.phonemic.handy.pairing.Pairing
 import com.phonemic.handy.pairing.PairingState
@@ -58,7 +61,18 @@ class PhoneMicAppTest {
 
     @After
     fun tearDown() {
-        if (::app.isInitialized) app.close()
+        if (::app.isInitialized) {
+            // The service outlives the screen, and would still be connected in the next test.
+            if (state.isActive) {
+                onScreen {
+                    it.startService(
+                        Intent(it, MicStreamService::class.java).setAction(MicStreamService.ACTION_DISCONNECT)
+                    )
+                }
+                waitFor("the app to disconnect") { !state.isActive }
+            }
+            app.close()
+        }
         if (::usb.isInitialized) usb.close()
         if (::handy.isInitialized) handy.close()
     }
@@ -117,17 +131,22 @@ class PhoneMicAppTest {
 
         // Started on the PC, ended on the phone.
         Thread.sleep(1_000)
+        val startedAt = SystemClock.elapsedRealtime()
         handy.tell("start 0")
         waitFor("the PC's dictation") { state.isDictating && state.dictationFromPc }
         assertEquals(string(R.string.orb_hint_tap_active), textOf(R.id.tvOrbHint))
         Thread.sleep(1_000)
         screenshot("5-dictating-from-pc")
+        val untilTapMs = SystemClock.elapsedRealtime() - startedAt
         tap(R.id.btnHeroDictate)
         waitFor("the end of it") { handy.triggers == listOf("Finish") }
+        val untilEndMs = SystemClock.elapsedRealtime() - startedAt
         waitFor("the phone to show that") { !state.isDictating }
-        val heard = handy.recordedFrames.size
-        // About 2 seconds and the end-of-recording delay, plus half a second from before the start.
-        assertTrue("$heard frames", heard in 60..400)
+        // All of it, plus half a second from before the start, and nothing twice. Emulators can
+        // lose some audio when they are busy.
+        val heardMs = handy.recordedFrames.size * Protocol.FRAME_DURATION_MS.toLong()
+        val expected = untilTapMs / 2..untilEndMs + DictationOutbox.PC_LOOKBACK_MS + 500
+        assertTrue("$heardMs ms, expected $expected", heardMs in expected)
 
         // Started on the phone, with the cable pulled out in the middle.
         tap(R.id.btnHeroDictate)

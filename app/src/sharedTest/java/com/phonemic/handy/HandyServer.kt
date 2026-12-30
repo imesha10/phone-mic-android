@@ -51,7 +51,7 @@ class HandyServer : Closeable {
 
     /** The frames of the last recording. The tests fill each with one number. */
     val recordedFrames: List<Int>
-        get() = tell("status").getJSONArray("recorded").let { all -> List(all.length() / 960) { all.getInt(it * 960) } }
+        get() = tell("recorded").getJSONArray("recorded").let { all -> List(all.length()) { all.getInt(it) } }
 
     override fun close() = control.close()
 }
