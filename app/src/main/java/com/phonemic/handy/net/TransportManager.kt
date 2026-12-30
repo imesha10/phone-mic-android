@@ -23,6 +23,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -70,7 +71,26 @@ class TransportManager(
     private var coordinatorThread: Thread? = null
     @Volatile
     private var disconnectLatch = CountDownLatch(1)
-    private var discoveryMissCount = 0
+
+    // Search pacing. Written only under searchPauseLock, so a foreground/background change can't
+    // slip in between the loop choosing a delay and starting to wait.
+    private val searchPauseLock = Object()
+    private var searchWakeCount = 0L
+    @Volatile
+    private var searchMissCount = 0
+    @Volatile
+    private var appInBackground = false
+
+    private val shortLivedDropCount = AtomicInteger(0)
+    private val pendingReconnectDelayMs = AtomicLong(0L)
+
+    /**
+     * True when a background search has gone on so long that the PC is probably off. The service
+     * releases its wake and Wi-Fi locks while this holds.
+     */
+    val isSearchDormant: Boolean
+        get() = activeConnRef.get() == null &&
+            RetryPolicy.isDormant(searchMissCount, appInBackground)
 
     val deviceName: String by lazy { resolveFriendlyDeviceName(context) }
 
@@ -83,6 +103,7 @@ class TransportManager(
         val hostName: String
     ) {
         val closed = AtomicBoolean(false)
+        val establishedMs = SystemClock.elapsedRealtime()
         val lastRxMs = AtomicLong(SystemClock.elapsedRealtime())
         val pendingPongPayload = AtomicReference<ByteArray?>(null)
         @Volatile
@@ -112,7 +133,9 @@ class TransportManager(
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        discoveryMissCount = 0
+        restartFastSearch()
+        shortLivedDropCount.set(0)
+        pendingReconnectDelayMs.set(0L)
         if (lastKnownWifiHost.isNullOrBlank()) {
             lastKnownWifiHost = prefs.lastKnownPcIp.ifBlank { null }
             lastKnownWifiPort = prefs.lastKnownPcPort
@@ -131,6 +154,19 @@ class TransportManager(
         coordinatorThread?.interrupt()
         coordinatorThread = null
         onStateChanged(ConnectionSnapshot(false, ConnectionTransport.NONE, ""))
+    }
+
+    /**
+     * Tells the search loop whether the app is on screen. Either change restarts fast searching:
+     * returning to the app should reconnect at once, and leaving it gets a few minutes of normal
+     * searching before going dormant.
+     */
+    fun setAppInBackground(inBackground: Boolean) {
+        synchronized(searchPauseLock) {
+            if (appInBackground == inBackground) return
+            appInBackground = inBackground
+            restartFastSearch()
+        }
     }
 
     /**
@@ -216,6 +252,12 @@ class TransportManager(
                 continue
             }
 
+            val reconnectDelayMs = pendingReconnectDelayMs.getAndSet(0L)
+            if (reconnectDelayMs > 0L) {
+                pauseSearch(reconnectDelayMs)
+                continue
+            }
+
             onStateChanged(ConnectionSnapshot(false, ConnectionTransport.NONE, ""))
 
             // 1. Always try USB (`127.0.0.1:55123`) first with a short 300 ms timeout.
@@ -226,7 +268,7 @@ class TransportManager(
                 }
                 is ConnectAttempt.AuthRejected -> {
                     onStateChanged(ConnectionSnapshot(false, ConnectionTransport.NONE, usb.hostName, "Invalid PIN"))
-                    sleepInterruptible(AUTH_RETRY_DELAY_MS)
+                    pauseAfterMiss(minimumMs = AUTH_RETRY_DELAY_MS)
                     continue
                 }
                 ConnectAttempt.Failed -> {}
@@ -242,17 +284,16 @@ class TransportManager(
                         lastKnownWifiPort = Protocol.DEFAULT_TCP_PORT
                         prefs.lastKnownPcIp = manualIp
                         prefs.lastKnownPcPort = Protocol.DEFAULT_TCP_PORT
-                        discoveryMissCount = 0
                         promoteConnection(manual.connection)
                         continue
                     }
                     is ConnectAttempt.AuthRejected -> {
                         onStateChanged(ConnectionSnapshot(false, ConnectionTransport.NONE, manual.hostName, "Invalid PIN"))
-                        sleepInterruptible(AUTH_RETRY_DELAY_MS)
+                        pauseAfterMiss(minimumMs = AUTH_RETRY_DELAY_MS)
                         continue
                     }
                     ConnectAttempt.Failed -> {
-                        sleepInterruptible(DISCOVERY_INTERVAL_MS)
+                        pauseAfterMiss(minimumMs = DISCOVERY_INTERVAL_MS)
                         continue
                     }
                 }
@@ -263,13 +304,12 @@ class TransportManager(
             if (!cachedHost.isNullOrBlank()) {
                 when (val cached = attemptConnect(cachedHost, lastKnownWifiPort, ConnectionTransport.WIFI, FAST_WIFI_TIMEOUT_MS)) {
                     is ConnectAttempt.Success -> {
-                        discoveryMissCount = 0
                         promoteConnection(cached.connection)
                         continue
                     }
                     is ConnectAttempt.AuthRejected -> {
                         onStateChanged(ConnectionSnapshot(false, ConnectionTransport.NONE, cached.hostName, "Invalid PIN"))
-                        sleepInterruptible(AUTH_RETRY_DELAY_MS)
+                        pauseAfterMiss(minimumMs = AUTH_RETRY_DELAY_MS)
                         continue
                     }
                     ConnectAttempt.Failed -> {
@@ -290,29 +330,20 @@ class TransportManager(
                         lastKnownWifiPort = offer.tcpPort
                         prefs.lastKnownPcIp = offer.hostAddress
                         prefs.lastKnownPcPort = offer.tcpPort
-                        discoveryMissCount = 0
                         promoteConnection(wifi.connection)
                         continue
                     }
                     is ConnectAttempt.AuthRejected -> {
                         onStateChanged(ConnectionSnapshot(false, ConnectionTransport.NONE, wifi.hostName, "Invalid PIN"))
-                        sleepInterruptible(AUTH_RETRY_DELAY_MS)
+                        pauseAfterMiss(minimumMs = AUTH_RETRY_DELAY_MS)
                         continue
                     }
                     ConnectAttempt.Failed -> {
-                        sleepInterruptible(500)
+                        pauseAfterMiss(minimumMs = 500L)
                     }
                 }
             } else {
-                discoveryMissCount++
-                val backoffMs = when {
-                    discoveryMissCount <= 6 -> 0L      // Fast discovery for first ~10 s
-                    discoveryMissCount <= 14 -> 1_500L // Step down to ~3 s cadence
-                    else -> 3_500L                     // Gentle ~5 s cadence while PC is asleep/off
-                }
-                if (backoffMs > 0L) {
-                    sleepInterruptible(backoffMs)
-                }
+                pauseAfterMiss()
             }
         }
     }
@@ -388,6 +419,9 @@ class TransportManager(
     private fun promoteConnection(newConn: ActiveConnection) {
         disconnectLatch = CountDownLatch(1)
         val previous = activeConnRef.getAndSet(newConn)
+        // A USB probe can connect while the search loop is pausing; let the loop go back to
+        // watching this connection instead of sleeping through a later drop.
+        restartFastSearch()
 
         // Shut down any superseded socket first and let its writer thread
         // requeue any in-flight protected frame before starting the new writer,
@@ -545,6 +579,14 @@ class TransportManager(
     private fun handleConnectionLost(conn: ActiveConnection) {
         conn.closeQuietly()
         if (activeConnRef.compareAndSet(conn, null)) {
+            val livedMs = SystemClock.elapsedRealtime() - conn.establishedMs
+            val drops = if (livedMs < RetryPolicy.SHORT_LIVED_CONNECTION_MS) {
+                shortLivedDropCount.incrementAndGet()
+            } else {
+                shortLivedDropCount.set(0)
+                0
+            }
+            pendingReconnectDelayMs.set(RetryPolicy.shortLivedDropDelayMs(drops))
             Log.i(TAG, "Active connection #${conn.id} (${conn.transport}) lost; reconnecting")
             if (running.get()) {
                 onStateChanged(ConnectionSnapshot(false, ConnectionTransport.NONE, ""))
@@ -646,6 +688,41 @@ class TransportManager(
         }
 
         return result.toList()
+    }
+
+    /** Counts a failed search and waits before the next one; see [RetryPolicy.searchDelayMs]. */
+    private fun pauseAfterMiss(minimumMs: Long = 0L) {
+        synchronized(searchPauseLock) {
+            searchMissCount++
+            pauseSearch(maxOf(minimumMs, RetryPolicy.searchDelayMs(searchMissCount, appInBackground)))
+        }
+    }
+
+    /** Sleeps the search loop for [ms], returning early on [restartFastSearch] or [stop]. */
+    private fun pauseSearch(ms: Long) {
+        if (ms <= 0L) return
+        val deadline = SystemClock.elapsedRealtime() + ms
+        synchronized(searchPauseLock) {
+            val wakeCountAtStart = searchWakeCount
+            while (running.get() && searchWakeCount == wakeCountAtStart) {
+                val remainingMs = deadline - SystemClock.elapsedRealtime()
+                if (remainingMs <= 0L) return
+                try {
+                    searchPauseLock.wait(remainingMs)
+                } catch (_: InterruptedException) {
+                    return // Only stop() interrupts this thread.
+                }
+            }
+        }
+    }
+
+    /** Forgets past failures and ends any pause in progress. */
+    private fun restartFastSearch() {
+        synchronized(searchPauseLock) {
+            searchMissCount = 0
+            searchWakeCount++
+            searchPauseLock.notifyAll()
+        }
     }
 
     private fun sleepInterruptible(ms: Long) {

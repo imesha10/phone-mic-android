@@ -76,6 +76,9 @@ class MicStreamService : Service() {
     private var pendingStopRunnable: Runnable? = null
     private var offlineRecoveryRunnable: Runnable? = null
     private var backgroundStopRunnable: Runnable? = null
+    private var backgroundTakeLimitRunnable: Runnable? = null
+    @Volatile
+    private var lastNotifiedState: ServiceUiState? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -215,14 +218,17 @@ class MicStreamService : Service() {
     }
 
     private fun onAppForegrounded() {
+        transportManager.setAppInBackground(false)
         mainHandler.post {
             backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
             backgroundStopRunnable = null
+            cancelBackgroundTakeLimit()
             stopWhenTakeFinishes = false
         }
     }
 
     private fun onAppBackgrounded() {
+        transportManager.setAppInBackground(true)
         if (!isRunning || prefs.runInBackground) return
         mainHandler.post {
             if (!isRunning || prefs.runInBackground) return@post
@@ -234,6 +240,7 @@ class MicStreamService : Service() {
                 if (state.isDictating || state.isFinishing || pendingOfflineStop) {
                     // Finish delivering the active take before stopping.
                     stopWhenTakeFinishes = true
+                    scheduleBackgroundTakeLimit()
                 } else {
                     Log.i(TAG, "App left foreground; disconnecting to save battery")
                     stopStreamingAndSelf()
@@ -242,6 +249,29 @@ class MicStreamService : Service() {
             backgroundStopRunnable = task
             mainHandler.postDelayed(task, BACKGROUND_GRACE_MS)
         }
+    }
+
+    /**
+     * Caps how long a take can keep recording after the user leaves the app, so a forgotten
+     * tap-to-toggle dictation cannot leave the microphone live indefinitely. The take is finished
+     * normally, so everything said up to that point is still delivered.
+     */
+    private fun scheduleBackgroundTakeLimit() {
+        cancelBackgroundTakeLimit()
+        val task = Runnable {
+            backgroundTakeLimitRunnable = null
+            if (!isRunning || !stopWhenTakeFinishes || !_uiState.value.isDictating) return@Runnable
+            Log.i(TAG, "Background take reached ${BACKGROUND_TAKE_MAX_MS}ms; finishing it")
+            cancelPendingStop()
+            finishDictationNow(Protocol.CMD_TRIGGER_STOP)
+        }
+        backgroundTakeLimitRunnable = task
+        mainHandler.postDelayed(task, BACKGROUND_TAKE_MAX_MS)
+    }
+
+    private fun cancelBackgroundTakeLimit() {
+        backgroundTakeLimitRunnable?.let { mainHandler.removeCallbacks(it) }
+        backgroundTakeLimitRunnable = null
     }
 
     private fun maybeStopAfterBackgroundTake() {
@@ -402,7 +432,9 @@ class MicStreamService : Service() {
                 )
             }
             syncPowerLocks()
-            maybeStopAfterBackgroundTake()
+            // Stopping clears the outbound queue, so wait for handleControlDelivered() to confirm
+            // the PC got trigger_stop. The delayed check covers a link that dies before then.
+            mainHandler.postDelayed({ maybeStopAfterBackgroundTake() }, BACKGROUND_GRACE_MS)
         } else {
             // Finished speaking during a brief outage: keep the spooled audio + stop
             // command safe while TransportManager reconnects within the grace window.
@@ -427,7 +459,10 @@ class MicStreamService : Service() {
     }
 
     private fun handleControlDelivered(cmd: String) {
-        if (cmd == Protocol.CMD_TRIGGER_STOP && pendingOfflineStop) {
+        if (cmd != Protocol.CMD_TRIGGER_STOP) return
+        if (!pendingOfflineStop) {
+            mainHandler.post { maybeStopAfterBackgroundTake() }
+        } else {
             pendingOfflineStop = false
             mainHandler.post {
                 cancelOfflineRecoveryTimeout()
@@ -520,7 +555,8 @@ class MicStreamService : Service() {
             return
         }
         isRunning = true
-        isMuted = false
+        // Mute is a privacy choice: only the user undoes it, never an automatic reconnect.
+        isMuted = prefs.micMuted
         pendingOfflineStop = false
         stopWhenTakeFinishes = false
         backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -533,7 +569,7 @@ class MicStreamService : Service() {
             it.copy(
                 status = ServiceConnectionStatus.SEARCHING,
                 hostName = "",
-                isMuted = false,
+                isMuted = isMuted,
                 isDictating = false,
                 isFinishing = false,
                 finishingEndsElapsedMs = 0L,
@@ -648,6 +684,7 @@ class MicStreamService : Service() {
 
     private fun setMuted(muted: Boolean) {
         isMuted = muted
+        prefs.micMuted = muted
         if (muted) {
             pendingOfflineStop = false
             cancelPendingStop()
@@ -675,6 +712,10 @@ class MicStreamService : Service() {
             )
         }
         updateNotification()
+        if (muted) {
+            // Muting from the notification ends a background take, so nothing is left to wait for.
+            maybeStopAfterBackgroundTake()
+        }
     }
 
     private fun stopStreamingAndSelf() {
@@ -684,11 +725,13 @@ class MicStreamService : Service() {
         stopWhenTakeFinishes = false
         backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
         backgroundStopRunnable = null
+        cancelBackgroundTakeLimit()
         cancelPendingStop()
         cancelOfflineRecoveryTimeout()
         audioEngine.stop()
         transportManager.stop()
         releaseLocks()
+        lastNotifiedState = null
         _audioMeter.value = AudioMeterFrame.SILENT
         _whisperTelemetry.value = WhisperTelemetry.IDLE
         _uiState.update {
@@ -777,9 +820,15 @@ class MicStreamService : Service() {
             .build()
     }
 
+    @Synchronized
     private fun updateNotification() {
+        // The search loop reports "still searching" on every retry; don't re-post an unchanged
+        // notification each time.
+        val state = _uiState.value
+        if (state == lastNotifiedState) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification(_uiState.value))
+        manager.notify(NOTIFICATION_ID, buildNotification(state))
+        lastNotifiedState = state
     }
 
     /**
@@ -787,15 +836,18 @@ class MicStreamService : Service() {
      * - `PARTIAL_WAKE_LOCK` is held only while actively dictating/finishing/flushing
      *   (or when the user explicitly opted into background streaming).
      * - `WifiLock` is held only when on Wi-Fi or searching (released immediately over USB).
+     * - Neither is held for a background search that has gone dormant because the PC is off.
      */
     private fun syncPowerLocks() {
         val state = _uiState.value
+        val searchDormant = transportManager.isSearchDormant
         val needWakeLock = isRunning && (
-            state.isDictating || state.isFinishing || pendingOfflineStop || prefs.runInBackground
+            state.isDictating || state.isFinishing || pendingOfflineStop ||
+                (prefs.runInBackground && !searchDormant)
         )
         val needWifiLock = isRunning && (
             state.status == ServiceConnectionStatus.CONNECTED_WIFI ||
-                state.status == ServiceConnectionStatus.SEARCHING
+                (state.status == ServiceConnectionStatus.SEARCHING && !searchDormant)
         )
 
         if (needWakeLock) {
@@ -882,6 +934,7 @@ class MicStreamService : Service() {
         stopWhenTakeFinishes = false
         backgroundStopRunnable?.let { mainHandler.removeCallbacks(it) }
         backgroundStopRunnable = null
+        cancelBackgroundTakeLimit()
         cancelPendingStop()
         cancelOfflineRecoveryTimeout()
         audioEngine.stop()
@@ -919,6 +972,7 @@ class MicStreamService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val OFFLINE_RECOVERY_TIMEOUT_MS = 15_000L
         private const val BACKGROUND_GRACE_MS = 2_000L
+        private const val BACKGROUND_TAKE_MAX_MS = 5 * 60 * 1000L
         private const val WAKE_LOCK_MAX_MS = 10 * 60 * 1000L
         private const val ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE"
 

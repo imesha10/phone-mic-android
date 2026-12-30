@@ -192,10 +192,11 @@ class VoiceWaveformView @JvmOverloads constructor(
         return activeBlend < 0.004f && connectedBlend < 0.004f && smoothLevel < 0.004f
     }
 
-    private fun targetFrameDelayMs(): Long = when (mode) {
+    private fun targetFrameDelayMs(nowMs: Long): Long = when (mode) {
         WaveformMode.ACTIVE -> 16L     // Smooth 60 fps while dictating (halves 120 Hz GPU burn)
-        WaveformMode.READY, WaveformMode.SEARCHING -> 33L // Gentle 30 fps standby
-        WaveformMode.MUTED, WaveformMode.DISCONNECTED -> 33L
+        WaveformMode.READY, WaveformMode.SEARCHING ->
+            StandbyFrameTiming.delayMs(nowMs, maxOf(targetLevel, smoothLevel))
+        WaveformMode.MUTED, WaveformMode.DISCONNECTED -> 33L // Brief fade-out, then no frames at all
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -206,7 +207,7 @@ class VoiceWaveformView @JvmOverloads constructor(
         if (w <= 0f || h <= 0f) return
 
         val now = SystemClock.uptimeMillis()
-        val dt = ((now - lastFrameTimeMs).coerceIn(1L, 64L)) / 1000f
+        val dt = ((now - lastFrameTimeMs).coerceIn(1L, 100L)) / 1000f
         lastFrameTimeMs = now
 
         stepPhysics(dt)
@@ -224,7 +225,7 @@ class VoiceWaveformView @JvmOverloads constructor(
                 // Stop scheduling frames completely when idle & settled (0 fps GPU drain).
                 animating = false
             } else {
-                postDelayed(frameRunnable, targetFrameDelayMs())
+                postDelayed(frameRunnable, targetFrameDelayMs(now))
             }
         }
     }

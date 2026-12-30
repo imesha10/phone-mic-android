@@ -19,6 +19,7 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.OutputStream
 
 class ProtocolTest {
 
@@ -40,6 +41,17 @@ class ProtocolTest {
         assertEquals(Protocol.FRAME_CONTROL, decoded.type)
         assertArrayEquals(payload, decoded.payload)
         assertEquals(Protocol.CMD_TRIGGER_TOGGLE, Protocol.parseControlCmd(decoded.payload))
+    }
+
+    @Test
+    fun writesHeaderAndPayloadInOneSocketWrite() {
+        val writeSizes = mutableListOf<Int>()
+        val out = object : OutputStream() {
+            override fun write(b: Int) { writeSizes.add(1) }
+            override fun write(b: ByteArray, off: Int, len: Int) { writeSizes.add(len) }
+        }
+        Protocol.writeFrame(out, Protocol.FRAME_AUDIO_PCM, ByteArray(Protocol.BYTES_PER_FRAME))
+        assertEquals(listOf(5 + Protocol.BYTES_PER_FRAME), writeSizes)
     }
 
     @Test(expected = IOException::class)

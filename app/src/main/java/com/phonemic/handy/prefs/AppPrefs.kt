@@ -258,13 +258,25 @@ object OrbPlacementCalculator {
 class AppPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    /** Kept in its own file so `data_extraction_rules.xml` can leave it out of cloud backups. */
+    private val secretPrefs =
+        context.applicationContext.getSharedPreferences(SECRET_PREFS_NAME, Context.MODE_PRIVATE)
+
+    init {
+        // Move a PIN saved by v1.8.0 or earlier out of the backed-up settings file.
+        prefs.getString(KEY_PIN, null)?.let { legacyPin ->
+            secretPrefs.edit().putString(KEY_PIN, legacyPin).apply()
+            prefs.edit().remove(KEY_PIN).apply()
+        }
+    }
+
     var audioSource: AudioSourceOption
         get() = AudioSourceOption.fromKey(prefs.getString(KEY_AUDIO_SOURCE, null))
         set(value) = prefs.edit().putString(KEY_AUDIO_SOURCE, value.key).apply()
 
     var pin: String
-        get() = prefs.getString(KEY_PIN, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_PIN, value.trim()).apply()
+        get() = secretPrefs.getString(KEY_PIN, "") ?: ""
+        set(value) = secretPrefs.edit().putString(KEY_PIN, value.trim()).apply()
 
     var manualHostIp: String
         get() = prefs.getString(KEY_MANUAL_IP, "") ?: ""
@@ -321,6 +333,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getInt(KEY_LAST_PC_PORT, com.phonemic.handy.protocol.Protocol.DEFAULT_TCP_PORT)
         set(value) = prefs.edit().putInt(KEY_LAST_PC_PORT, value).apply()
 
+    /** Remembered so leaving the app and coming back never silently turns the mic on again. */
+    var micMuted: Boolean
+        get() = prefs.getBoolean(KEY_MIC_MUTED, false)
+        set(value) = prefs.edit().putBoolean(KEY_MIC_MUTED, value).apply()
+
     var themeId: String
         get() = prefs.getString(KEY_THEME_ID, ThemePalettes.AURORA.id) ?: ThemePalettes.AURORA.id
         set(value) = prefs.edit().putString(KEY_THEME_ID, value).apply()
@@ -363,6 +380,7 @@ class AppPrefs(context: Context) {
         const val MAX_STOP_DELAY_MS = 3000
 
         private const val PREFS_NAME = "phone_mic_prefs"
+        private const val SECRET_PREFS_NAME = "phone_mic_secrets"
         private const val KEY_AUDIO_SOURCE = "audio_source"
         private const val KEY_PIN = "pin"
         private const val KEY_MANUAL_IP = "manual_ip"
@@ -378,6 +396,7 @@ class AppPrefs(context: Context) {
         private const val KEY_RUN_IN_BACKGROUND = "run_in_background"
         private const val KEY_LAST_PC_IP = "last_pc_ip"
         private const val KEY_LAST_PC_PORT = "last_pc_port"
+        private const val KEY_MIC_MUTED = "mic_muted"
         private const val KEY_THEME_ID = "theme_id"
         private const val KEY_WHISPER_MODE = "whisper_mode"
         private const val KEY_WHISPER_PRESET = "whisper_preset"

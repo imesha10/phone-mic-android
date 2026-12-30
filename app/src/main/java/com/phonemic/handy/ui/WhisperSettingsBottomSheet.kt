@@ -69,6 +69,16 @@ class WhisperSettingsBottomSheet : BottomSheetDialogFragment() {
                 skipCollapsed = true
             }
         }
+        // Request continuous pre/post telemetry from MicStreamService while this sheet is visible.
+        MicStreamService.setLabTelemetryActive(true)
+    }
+
+    override fun onStop() {
+        // Leaving the app doesn't destroy this sheet, so release the test mic here. Collecting
+        // uiState again in STARTED brings it back when the user returns.
+        stopLocalPreview()
+        MicStreamService.setLabTelemetryActive(false)
+        super.onStop()
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -143,10 +153,6 @@ class WhisperSettingsBottomSheet : BottomSheetDialogFragment() {
         }
 
         bindConfigToUi(currentConfig)
-
-        // Request continuous pre/post telemetry from MicStreamService while this sheet is open.
-        MicStreamService.setLabTelemetryActive(true)
-        syncLiveMonitorSource()
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -309,8 +315,6 @@ class WhisperSettingsBottomSheet : BottomSheetDialogFragment() {
     }
 
     override fun onDestroyView() {
-        stopLocalPreview()
-        MicStreamService.setLabTelemetryActive(false)
         _binding = null
         super.onDestroyView()
     }
