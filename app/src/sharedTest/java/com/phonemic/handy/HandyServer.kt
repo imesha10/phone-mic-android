@@ -7,6 +7,7 @@ import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import java.io.Closeable
 import java.io.IOException
+import java.net.BindException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -58,7 +59,7 @@ class HandyServer : Closeable {
 
 /** A connection between the phone and the PC that can be interrupted and slowed down. */
 class Proxy(private val target: PcRoute, port: Int = 0) : Closeable {
-    private val server = ServerSocket(port, 5, InetAddress.getByName("127.0.0.1"))
+    private val server = listen(port)
     private val open = CopyOnWriteArrayList<Socket>()
 
     /** Holds back what the PC sends for this long, after its first few bytes. Applies once. */
@@ -85,6 +86,19 @@ class Proxy(private val target: PcRoute, port: Int = 0) : Closeable {
                 open += pc
                 pump(phone, pc) { false }
                 pump(pc, phone) { stallMs > 0L }
+            }
+        }
+    }
+
+    /** The previous proxy may have been closed a moment ago, and Android still be freeing its port. */
+    private fun listen(port: Int): ServerSocket {
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (true) {
+            try {
+                return ServerSocket(port, 5, InetAddress.getByName("127.0.0.1"))
+            } catch (e: BindException) {
+                if (System.nanoTime() > deadline) throw e
+                Thread.sleep(50)
             }
         }
     }

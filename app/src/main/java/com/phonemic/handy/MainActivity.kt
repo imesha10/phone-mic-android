@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.transition.ChangeBounds
 import android.transition.TransitionManager
+import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -732,6 +733,9 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         val pcName = state.hostName.ifBlank { "Handy PC" }
         val gainDbInt = prefs.whisperConfig.gainDb.toInt()
         val bufferedSecStr = String.format(Locale.US, "%.1f", state.bufferedAudioMs / 1000f)
+
+        // The reasons for a refusal are whole sentences, unlike the other titles.
+        binding.tvStudioState.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (state.refusal != null) 20f else 28f)
 
         when (waveformMode) {
             WaveformMode.ACTIVE -> {
