@@ -24,6 +24,7 @@ object Protocol {
     const val BYTES_PER_FRAME = SAMPLES_PER_FRAME * 2 // 1,920 bytes
 
     const val MAX_PAYLOAD_LEN = 65_536
+    private const val FRAME_HEADER_LEN = 5
 
     const val FRAME_HELLO: Byte = 0x01
     const val FRAME_HELLO_ACK: Byte = 0x02
@@ -141,16 +142,16 @@ object Protocol {
         if (length < 0 || length > MAX_PAYLOAD_LEN) {
             throw IOException("Outgoing frame payload length $length exceeds max $MAX_PAYLOAD_LEN")
         }
-        val header = ByteArray(5)
-        header[0] = frameType
-        header[1] = ((length ushr 24) and 0xFF).toByte()
-        header[2] = ((length ushr 16) and 0xFF).toByte()
-        header[3] = ((length ushr 8) and 0xFF).toByte()
-        header[4] = (length and 0xFF).toByte()
-        out.write(header)
-        if (length > 0) {
-            out.write(payload, offset, length)
-        }
+        // Send header + payload in a single write: with TCP_NODELAY on, a separate header write
+        // goes out as its own tiny packet and wakes the Wi-Fi radio for an extra transmission.
+        val frame = ByteArray(FRAME_HEADER_LEN + length)
+        frame[0] = frameType
+        frame[1] = ((length ushr 24) and 0xFF).toByte()
+        frame[2] = ((length ushr 16) and 0xFF).toByte()
+        frame[3] = ((length ushr 8) and 0xFF).toByte()
+        frame[4] = (length and 0xFF).toByte()
+        System.arraycopy(payload, offset, frame, FRAME_HEADER_LEN, length)
+        out.write(frame)
         out.flush()
     }
 

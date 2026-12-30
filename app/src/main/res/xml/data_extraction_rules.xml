@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings are backed up as usual, but the pairing PIN never leaves the phone for the cloud. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="phone_mic_secrets.xml" />
+    </cloud-backup>
+</data-extraction-rules>

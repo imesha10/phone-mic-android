@@ -145,7 +145,7 @@ class OrbHaloView @JvmOverloads constructor(
         if (w <= 0f || h <= 0f) return
 
         val now = SystemClock.uptimeMillis()
-        val dt = ((now - lastFrameMs).coerceIn(1L, 64L)) / 1000f
+        val dt = ((now - lastFrameMs).coerceIn(1L, 100L)) / 1000f
         lastFrameMs = now
 
         val targetActive = if (isActive) 1f else 0f
@@ -247,7 +247,11 @@ class OrbHaloView @JvmOverloads constructor(
             if (isIdleSettled()) {
                 running = false
             } else {
-                val frameDelayMs = if (isActive || activeBlend > 0.05f) 16L else 40L
+                val frameDelayMs = if (isActive || activeBlend > 0.05f) {
+                    16L
+                } else {
+                    StandbyFrameTiming.delayMs(now, maxOf(targetLevel, smoothLevel))
+                }
                 postDelayed(tickRunnable, frameDelayMs)
             }
         }

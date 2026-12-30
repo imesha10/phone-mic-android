@@ -11,12 +11,16 @@ import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
 import androidx.core.graphics.ColorUtils
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
  * Full-screen atmospheric studio backdrop with a deep theme gradient and two slowly
  * drifting aurora light pools that subtly bloom with voice energy, dictation, and Whisper Mode.
+ *
+ * It only moves while dictating. Redrawing the whole screen is the most expensive animation in the
+ * app, so in every other state it eases to a still frame and stops scheduling frames.
  */
 class StudioBackdropView @JvmOverloads constructor(
     context: Context,
@@ -54,8 +58,11 @@ class StudioBackdropView @JvmOverloads constructor(
     }
 
     fun setVisualState(isDictating: Boolean, whisperMode: Boolean) {
-        activeTarget = if (isDictating) 1f else 0f
-        whisperTarget = if (whisperMode) 1f else 0f
+        val newActiveTarget = if (isDictating) 1f else 0f
+        val newWhisperTarget = if (whisperMode) 1f else 0f
+        if (newActiveTarget == activeTarget && newWhisperTarget == whisperTarget) return
+        activeTarget = newActiveTarget
+        whisperTarget = newWhisperTarget
         ensureAnimating()
     }
 
@@ -106,6 +113,11 @@ class StudioBackdropView @JvmOverloads constructor(
         }
     }
 
+    private fun isSettled(): Boolean {
+        return activeTarget == 0f && activeBlend < 0.004f && smoothVoice < 0.004f &&
+            abs(whisperBlend - whisperTarget) < 0.004f
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
@@ -119,7 +131,8 @@ class StudioBackdropView @JvmOverloads constructor(
         val blend = (dt * 5.5f).coerceIn(0f, 1f)
         activeBlend += (activeTarget - activeBlend) * blend
         whisperBlend += (whisperTarget - whisperBlend) * blend
-        smoothVoice += (voiceTarget - smoothVoice) * (dt * 9f).coerceIn(0f, 1f)
+        val audibleVoice = if (activeTarget > 0f) voiceTarget else 0f
+        smoothVoice += (audibleVoice - smoothVoice) * (dt * 9f).coerceIn(0f, 1f)
         driftPhase += dt * (0.32f + activeBlend * 0.45f)
         if (driftPhase > 10_000f) driftPhase -= 10_000f
 
@@ -184,10 +197,12 @@ class StudioBackdropView @JvmOverloads constructor(
         canvas.drawCircle(cx2, cy2, r2, orbPaint)
 
         if (animating) {
-            // Full-screen blurred nebula pools drift very slowly: 20 fps active / 10 fps standby
-            // looks visually identical while cutting full-screen GPU pixel fill by ~85%.
-            val delayMs = if (activeTarget > 0.5f || activeBlend > 0.04f) 50L else 100L
-            postDelayed(tick, delayMs)
+            if (isSettled()) {
+                animating = false
+            } else {
+                // Full-screen blurred nebula pools drift very slowly, so 20 fps looks smooth.
+                postDelayed(tick, 50L)
+            }
         }
     }
 }
