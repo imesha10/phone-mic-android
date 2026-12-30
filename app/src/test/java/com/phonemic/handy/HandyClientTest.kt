@@ -20,7 +20,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.KeyStore
 import java.security.cert.X509Certificate
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -62,11 +64,11 @@ class HandyClientTest {
 
     @Test
     fun saysWhichAppIsTooOld() {
-        var seen = ""
+        val seen = CompletableFuture<String>()
         // What Handy answered before there was encryption.
-        val old = pc { seen = it.answerVersion("""{"ok":false,"host_name":"PC","error":"unsupported version"}""") }
+        val old = pc { seen.complete(it.answerVersion("""{"ok":false,"host_name":"PC","error":"unsupported version"}""")) }
         assertEquals(ConnectResult.Refused(Refusal.UPDATE_HANDY), phone.connect(old, anyPc))
-        assertEquals("""{"version":2}""", seen)
+        assertEquals("""{"version":2}""", seen.get(5, TimeUnit.SECONDS))
     }
 
     @Test
