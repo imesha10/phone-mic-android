@@ -55,7 +55,10 @@ class PhoneMicAppTest {
         handy = HandyServer()
         usb = Proxy(handy.route, Protocol.DEFAULT_TCP_PORT)
         store.forget()
-        AppPrefs(ApplicationProvider.getApplicationContext()).hasCompletedSetup = false
+        AppPrefs(ApplicationProvider.getApplicationContext()).run {
+            hasCompletedSetup = false
+            micMuted = false
+        }
         app = ActivityScenario.launch(MainActivity::class.java)
     }
 
@@ -179,8 +182,16 @@ class PhoneMicAppTest {
         HandyServer().use { fake ->
             Proxy(fake.route, Protocol.DEFAULT_TCP_PORT).use {
                 waitFor("the refusal") { state.refusal == Refusal.WRONG_PC }
-                assertEquals(string(R.string.refusal_wrong_pc), textOf(R.id.tvStudioState))
+                waitFor("the reason") { textOf(R.id.tvStudioState) == string(R.string.refusal_wrong_pc) }
                 screenshot("6-wrong-pc")
+
+                // Being muted mustn't hide it.
+                tap(R.id.btnStudioMute)
+                waitFor("mute") { state.isMuted }
+                Thread.sleep(500)
+                assertEquals(string(R.string.refusal_wrong_pc), textOf(R.id.tvStudioState))
+                tap(R.id.btnStudioMute)
+                waitFor("unmute") { !state.isMuted }
                 assertTrue(fake.status.isNull("connected_via"))
             }
         }

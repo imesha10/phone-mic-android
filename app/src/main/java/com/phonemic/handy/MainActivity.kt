@@ -764,8 +764,12 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             }
             WaveformMode.MUTED -> {
                 binding.viewRecordingDot.visibility = View.GONE
-                binding.tvStudioState.setText(R.string.studio_state_muted)
-                binding.tvStudioSubtitle.setText(R.string.studio_sub_muted)
+                if (state.refusal != null) {
+                    showRefusal(state.refusal) // Unmuting wouldn't help. The button still shows mute.
+                } else {
+                    binding.tvStudioState.setText(R.string.studio_state_muted)
+                    binding.tvStudioSubtitle.setText(R.string.studio_sub_muted)
+                }
             }
             WaveformMode.SEARCHING -> {
                 binding.viewRecordingDot.visibility = View.GONE

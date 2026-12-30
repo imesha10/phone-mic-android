@@ -98,8 +98,11 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          # 10.0.2.2 is this machine, as seen from the emulator.
-          script: ./gradlew connectedDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.handyTestServer=10.0.2.2:7000
+          # 10.0.2.2 is this machine, as seen from the emulator. Its network can come up later than
+          # Android itself, so wait for that first.
+          script: |
+            for i in $(seq 60); do adb shell "toybox nc -w 2 10.0.2.2 7000 < /dev/null" > /dev/null 2>&1 && break; echo "No network yet"; sleep 1; done
+            ./gradlew connectedDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.handyTestServer=10.0.2.2:7000
       - uses: actions/upload-artifact@v4
         if: always()
         with:
