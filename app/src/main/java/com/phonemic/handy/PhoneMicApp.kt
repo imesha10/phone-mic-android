@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.google.android.material.color.DynamicColors
+import com.phonemic.handy.prefs.AppPrefs
 
 class PhoneMicApp : Application() {
 
@@ -11,6 +12,7 @@ class PhoneMicApp : Application() {
         super.onCreate()
         DynamicColors.applyToActivitiesIfAvailable(this)
         createNotificationChannel()
+        AppPrefs(this).forgetPin(this)
     }
 
     private fun createNotificationChannel() {

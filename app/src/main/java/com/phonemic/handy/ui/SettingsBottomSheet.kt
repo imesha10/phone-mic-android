@@ -16,12 +16,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.phonemic.handy.BuildConfig
 import com.phonemic.handy.R
 import com.phonemic.handy.audio.WhisperPreset
@@ -29,6 +31,7 @@ import com.phonemic.handy.databinding.BottomSheetSettingsBinding
 import java.util.Locale
 import kotlin.math.roundToInt
 import com.phonemic.handy.net.TransportManager
+import com.phonemic.handy.pairing.PairingStore
 import com.phonemic.handy.prefs.AppPrefs
 import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.prefs.DictationMode
@@ -52,6 +55,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         fun onWhisperModeToggledFromSettings(enabled: Boolean)
         fun onOpenWhisperLabRequested()
         fun onConnectToggleRequested()
+        fun onUnpairRequested()
         fun onAudioSourceUpdated()
         fun onKeepScreenAwakeChanged(enabled: Boolean)
         fun onOpenSetupGuideRequested()
@@ -200,8 +204,22 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         }
 
         // 3. Connection controls.
+        val pairingStore = PairingStore(requireContext())
         binding.btnSheetConnectToggle.setOnClickListener {
+            if (pairingStore.pc == null) dismiss() // Pairing gets its own sheet.
             host?.onConnectToggleRequested()
+        }
+        binding.btnSheetUnpair.setOnClickListener {
+            val pc = pairingStore.pc ?: return@setOnClickListener
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(getString(R.string.unpair_title, pc.name))
+                .setMessage(R.string.unpair_message)
+                .setPositiveButton(R.string.action_unpair) { _, _ ->
+                    host?.onUnpairRequested()
+                    if (_binding != null) renderPairing(pairingStore)
+                }
+                .setNegativeButton(R.string.action_cancel, null)
+                .show()
         }
 
         binding.switchSheetAutoConnect.isChecked = prefs.autoConnect
@@ -238,7 +256,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             }
         }
 
-        // 5. Audio source dropdown + PIN + Manual IP.
+        // 5. Audio source dropdown + Manual IP.
         val sourceLabels = listOf(
             getString(R.string.audio_source_voice_recognition),
             getString(R.string.audio_source_voice_communication),
@@ -257,9 +275,6 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             prefs.audioSource = sourceOptions[position]
             host?.onAudioSourceUpdated()
         }
-
-        binding.etSheetPin.setText(prefs.pin)
-        binding.etSheetPin.addTextChangedListener(simpleWatcher { prefs.pin = it })
 
         binding.etSheetManualIp.setText(prefs.manualHostIp)
         binding.etSheetManualIp.addTextChangedListener(simpleWatcher { prefs.manualHostIp = it })
@@ -282,7 +297,9 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
                     val statusText = when (state.status) {
                         ServiceConnectionStatus.CONNECTED_USB -> getString(R.string.status_connected_usb_full)
                         ServiceConnectionStatus.CONNECTED_WIFI -> getString(R.string.status_connected_wifi_full)
-                        ServiceConnectionStatus.SEARCHING -> getString(R.string.status_searching)
+                        ServiceConnectionStatus.SEARCHING -> if (state.refusal != null) {
+                            getString(state.refusal.titleRes)
+                        } else getString(R.string.status_searching)
                         ServiceConnectionStatus.DISCONNECTED -> getString(R.string.status_disconnected)
                     }
                     binding.tvSheetConnStatus.text = statusText
@@ -291,17 +308,30 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
                     } else {
                         getString(R.string.device_label, state.deviceName.ifBlank { fallbackPhoneName })
                     }
-                    binding.btnSheetConnectToggle.text = if (state.isActive) {
-                        getString(R.string.action_disconnect)
-                    } else {
-                        getString(R.string.action_connect)
-                    }
+                    renderPairing(pairingStore)
                     if (state.isActive && binding.switchSheetWhisper.isChecked != state.whisperMode) {
                         binding.switchSheetWhisper.isChecked = state.whisperMode
                     }
                 }
             }
         }
+    }
+
+    private fun renderPairing(store: PairingStore) {
+        val pc = store.pc
+        binding.tvSheetPairedPc.text = if (pc != null) {
+            getString(R.string.settings_paired_pc, pc.name)
+        } else {
+            getString(R.string.settings_not_paired)
+        }
+        binding.btnSheetUnpair.isVisible = pc != null
+        binding.btnSheetConnectToggle.setText(
+            when {
+                MicStreamService.uiState.value.isActive -> R.string.action_disconnect
+                pc == null -> R.string.setup_pair_button
+                else -> R.string.action_connect
+            }
+        )
     }
 
     private fun updateStopDelayLabel(seconds: Float) {

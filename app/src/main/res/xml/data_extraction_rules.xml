@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Settings are backed up as usual, but the pairing PIN never leaves the phone for the cloud. -->
+<!-- Settings are copied as usual, but not the paired PC: the key it knows this phone by can't leave the phone. -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="sharedpref" path="phone_mic_secrets.xml" />
+        <exclude domain="sharedpref" path="phone_mic_pairing.xml" />
     </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="phone_mic_pairing.xml" />
+    </device-transfer>
 </data-extraction-rules>

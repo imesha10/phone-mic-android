@@ -258,25 +258,9 @@ object OrbPlacementCalculator {
 class AppPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** Kept in its own file so `data_extraction_rules.xml` can leave it out of cloud backups. */
-    private val secretPrefs =
-        context.applicationContext.getSharedPreferences(SECRET_PREFS_NAME, Context.MODE_PRIVATE)
-
-    init {
-        // Move a PIN saved by v1.8.0 or earlier out of the backed-up settings file.
-        prefs.getString(KEY_PIN, null)?.let { legacyPin ->
-            secretPrefs.edit().putString(KEY_PIN, legacyPin).apply()
-            prefs.edit().remove(KEY_PIN).apply()
-        }
-    }
-
     var audioSource: AudioSourceOption
         get() = AudioSourceOption.fromKey(prefs.getString(KEY_AUDIO_SOURCE, null))
         set(value) = prefs.edit().putString(KEY_AUDIO_SOURCE, value.key).apply()
-
-    var pin: String
-        get() = secretPrefs.getString(KEY_PIN, "") ?: ""
-        set(value) = secretPrefs.edit().putString(KEY_PIN, value.trim()).apply()
 
     var manualHostIp: String
         get() = prefs.getString(KEY_MANUAL_IP, "") ?: ""
@@ -374,6 +358,12 @@ class AppPrefs(context: Context) {
                 .putBoolean(KEY_WHISPER_BYPASS_NS, value.bypassAndroidNs)
                 .apply()
         }
+
+    /** Pairing has replaced the PIN of v1.8.1 and earlier. */
+    fun forgetPin(context: Context) {
+        if (prefs.contains(KEY_PIN)) prefs.edit().remove(KEY_PIN).apply()
+        context.applicationContext.deleteSharedPreferences(SECRET_PREFS_NAME)
+    }
 
     companion object {
         const val DEFAULT_STOP_DELAY_MS = 1000

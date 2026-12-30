@@ -36,7 +36,11 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.phonemic.handy.audio.WhisperConfig
 import com.phonemic.handy.databinding.ActivityMainBinding
+import com.phonemic.handy.net.Refusal
 import com.phonemic.handy.net.TransportManager
+import com.phonemic.handy.pairing.Pairing
+import com.phonemic.handy.pairing.PairingState
+import com.phonemic.handy.pairing.PairingStore
 import com.phonemic.handy.prefs.AppPrefs
 import com.phonemic.handy.prefs.DictationMode
 import com.phonemic.handy.prefs.OrbPlacementCalculator
@@ -47,11 +51,14 @@ import com.phonemic.handy.prefs.WhisperDockMode
 import com.phonemic.handy.service.MicStreamService
 import com.phonemic.handy.service.ServiceConnectionStatus
 import com.phonemic.handy.service.ServiceUiState
+import com.phonemic.handy.ui.PairingBottomSheet
 import com.phonemic.handy.ui.SettingsBottomSheet
 import com.phonemic.handy.ui.ThemePalette
 import com.phonemic.handy.ui.ThemePalettes
 import com.phonemic.handy.ui.WaveformMode
 import com.phonemic.handy.ui.WhisperSettingsBottomSheet
+import com.phonemic.handy.ui.detailRes
+import com.phonemic.handy.ui.titleRes
 import com.phonemic.handy.update.UpdateChecker
 import com.phonemic.handy.usb.UsbSetupBannerState
 import com.phonemic.handy.usb.UsbSetupHelper
@@ -65,6 +72,9 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPrefs
+    private lateinit var pairingStore: PairingStore
+    private val isPaired: Boolean
+        get() = pairingStore.pc != null
     private var currentPalette: ThemePalette = ThemePalettes.AURORA
 
     private var forceSetupScreen = false
@@ -99,6 +109,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         setContentView(binding.root)
 
         prefs = AppPrefs(this)
+        pairingStore = PairingStore(this)
         currentPalette = ThemePalettes.byId(prefs.themeId)
 
         applySystemBarInsets()
@@ -122,7 +133,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         MicStreamService.notifyAppForegrounded()
         // Auto-reconnect seamlessly on app launch or when returning from background.
         if (prefs.hasCompletedSetup && prefs.autoConnect && !userDisconnectedThisSession) {
-            if (hasMicPermission() && !MicStreamService.uiState.value.isActive) {
+            if (isPaired && hasMicPermission() && !MicStreamService.uiState.value.isActive) {
                 sendServiceAction(MicStreamService.ACTION_CONNECT)
             }
         }
@@ -381,7 +392,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         binding.cardStudioStatus.setOnClickListener {
             val state = MicStreamService.uiState.value
             if (!state.isActive) {
-                requestPermissionsAndConnect()
+                connectOrPair()
             } else {
                 openSettingsSheet()
             }
@@ -392,7 +403,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             if (MicStreamService.uiState.value.isActive) {
                 sendServiceAction(MicStreamService.ACTION_TOGGLE_MUTE)
             } else {
-                requestPermissionsAndConnect()
+                connectOrPair()
             }
         }
 
@@ -417,7 +428,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             val state = MicStreamService.uiState.value
             if (!state.isActive) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                requestPermissionsAndConnect()
+                connectOrPair()
                 return@setOnClickListener
             }
             if (!state.isConnected && !state.isDictating) return@setOnClickListener
@@ -426,7 +437,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 sendServiceAction(MicStreamService.ACTION_TOGGLE_MUTE)
                 return@setOnClickListener
             }
-            if (prefs.dictationMode == DictationMode.TAP_TO_TOGGLE) {
+            if (finishesOnTap(state)) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 animateOrbBounce()
                 sendServiceAction(MicStreamService.ACTION_TRIGGER_TOGGLE)
@@ -437,7 +448,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             val state = MicStreamService.uiState.value
             val canInteract = (state.isConnected || state.isDictating || holdingDictate) &&
                 !state.isMuted &&
-                prefs.dictationMode == DictationMode.HOLD_TO_TALK
+                (holdingDictate || !finishesOnTap(state))
             if (!canInteract) {
                 return@setOnTouchListener false
             }
@@ -479,7 +490,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 userDisconnectedThisSession = true
                 sendServiceAction(MicStreamService.ACTION_DISCONNECT)
             } else {
-                requestPermissionsAndConnect()
+                connectOrPair()
             }
         }
 
@@ -526,6 +537,11 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                         renderStudio(state)
                         renderSetup(state, fallbackDeviceName)
                         applyKeepScreenAwake(state.isConnected)
+                    }
+                }
+                launch {
+                    Pairing.state.collect { state ->
+                        if (state is PairingState.Paired) onPaired(state.pcName)
                     }
                 }
                 launch {
@@ -581,6 +597,10 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         binding.layoutStudio.visibility = if (showStudio) View.VISIBLE else View.GONE
         binding.layoutSetup.visibility = if (showStudio) View.GONE else View.VISIBLE
     }
+
+    /** A dictation started on the PC isn't tied to holding the button, so there a tap ends it. */
+    private fun finishesOnTap(state: ServiceUiState): Boolean =
+        prefs.dictationMode == DictationMode.TAP_TO_TOGGLE || (state.isDictating && state.dictationFromPc)
 
     private fun effectiveWhisperMode(state: ServiceUiState): Boolean {
         return if (state.isActive) state.whisperMode else prefs.whisperMode
@@ -638,7 +658,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                     binding.cardStudioStatus,
                     binding.ivStudioStatusIcon,
                     binding.tvStudioStatusPill,
-                    getString(R.string.status_searching),
+                    getString(if (state.refusal != null) R.string.status_disconnected else R.string.status_searching),
                     R.drawable.ic_wifi,
                     searchFg,
                     searchBg
@@ -752,6 +772,8 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 if (state.isBufferingOffline && state.bufferedAudioMs > 0) {
                     binding.tvStudioState.setText(R.string.studio_state_syncing)
                     binding.tvStudioSubtitle.text = getString(R.string.studio_sub_syncing, bufferedSecStr)
+                } else if (state.refusal != null) {
+                    showRefusal(state.refusal)
                 } else {
                     binding.tvStudioState.setText(R.string.studio_state_searching)
                     binding.tvStudioSubtitle.text = state.errorMessage ?: getString(R.string.studio_sub_searching)
@@ -759,13 +781,25 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             }
             WaveformMode.DISCONNECTED -> {
                 binding.viewRecordingDot.visibility = View.GONE
-                binding.tvStudioState.setText(R.string.studio_state_disconnected)
-                binding.tvStudioSubtitle.text = state.errorMessage ?: getString(R.string.studio_sub_disconnected)
+                if (state.refusal != null) {
+                    showRefusal(state.refusal)
+                } else if (!isPaired) {
+                    binding.tvStudioState.setText(R.string.studio_state_not_paired)
+                    binding.tvStudioSubtitle.setText(R.string.studio_sub_not_paired)
+                } else {
+                    binding.tvStudioState.setText(R.string.studio_state_disconnected)
+                    binding.tvStudioSubtitle.text = state.errorMessage ?: getString(R.string.studio_sub_disconnected)
+                }
             }
         }
 
         // 5. Bigger 114 dp Gradient Hero Dictate Orb
         renderHeroOrb(state, whisperOn)
+    }
+
+    private fun showRefusal(refusal: Refusal) {
+        binding.tvStudioState.setText(refusal.titleRes)
+        binding.tvStudioSubtitle.setText(refusal.detailRes)
     }
 
     private fun renderHeroOrb(state: ServiceUiState, whisperOn: Boolean) {
@@ -787,7 +821,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 applyOrbGradient(palette.glassSurface, palette.glassSurface, palette.glassBorder)
                 binding.ivHeroIcon.setImageResource(R.drawable.ic_mic)
                 binding.ivHeroIcon.setColorFilter(palette.textPrimary)
-                binding.tvOrbHint.setText(R.string.orb_hint_connect)
+                binding.tvOrbHint.setText(if (isPaired) R.string.orb_hint_connect else R.string.orb_hint_pair)
             }
             !state.isConnected && !state.isDictating -> {
                 binding.btnHeroDictate.isEnabled = false
@@ -795,7 +829,11 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 binding.ivHeroIcon.setImageResource(R.drawable.ic_wifi)
                 binding.ivHeroIcon.setColorFilter(palette.textSecondary)
                 binding.tvOrbHint.setText(
-                    if (state.isBufferingOffline) R.string.orb_hint_syncing else R.string.orb_hint_connecting
+                    when {
+                        state.isBufferingOffline -> R.string.orb_hint_syncing
+                        state.refusal != null -> R.string.orb_hint_retrying
+                        else -> R.string.orb_hint_connecting
+                    }
                 )
             }
             state.isMuted -> {
@@ -814,7 +852,8 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                     palette.orbActiveEnd,
                     ColorUtils.setAlphaComponent(palette.orbIconColor, 145)
                 )
-                val iconRes = if (prefs.dictationMode == DictationMode.TAP_TO_TOGGLE) {
+                val finishesOnTap = finishesOnTap(state)
+                val iconRes = if (finishesOnTap) {
                     R.drawable.ic_stop
                 } else {
                     R.drawable.ic_mic
@@ -823,11 +862,10 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 binding.ivHeroIcon.setColorFilter(palette.orbIconColor)
                 binding.tvOrbHint.setText(
                     when {
-                        state.isFinishing && prefs.dictationMode == DictationMode.HOLD_TO_TALK ->
-                            R.string.orb_hint_finishing_hold
-                        state.isFinishing -> R.string.orb_hint_finishing_tap
-                        prefs.dictationMode == DictationMode.HOLD_TO_TALK -> R.string.orb_hint_hold_active
-                        else -> R.string.orb_hint_tap_active
+                        state.isFinishing && finishesOnTap -> R.string.orb_hint_finishing_tap
+                        state.isFinishing -> R.string.orb_hint_finishing_hold
+                        finishesOnTap -> R.string.orb_hint_tap_active
+                        else -> R.string.orb_hint_hold_active
                     }
                 )
             }
@@ -895,7 +933,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                     binding.cardSetupStatus,
                     binding.ivSetupStatusIcon,
                     binding.tvSetupStatusText,
-                    getString(R.string.status_searching),
+                    getString(state.refusal?.titleRes ?: R.string.status_searching),
                     R.drawable.ic_wifi,
                     searchFg,
                     searchBg
@@ -906,15 +944,20 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                 binding.cardSetupStatus.strokeColor = palette.glassBorder
                 binding.ivSetupStatusIcon.setImageResource(R.drawable.ic_mic_off)
                 binding.ivSetupStatusIcon.setColorFilter(palette.textSecondary)
-                binding.tvSetupStatusText.text = getString(R.string.status_disconnected)
+                binding.tvSetupStatusText.text = getString(
+                    state.refusal?.titleRes
+                        ?: if (isPaired) R.string.status_disconnected else R.string.studio_state_not_paired
+                )
                 binding.tvSetupStatusText.setTextColor(palette.textSecondary)
             }
         }
-        binding.btnSetupConnect.text = if (state.isActive) {
-            getString(R.string.action_disconnect)
-        } else {
-            getString(R.string.setup_connect_button)
-        }
+        binding.btnSetupConnect.setText(
+            when {
+                state.isActive -> R.string.action_disconnect
+                isPaired -> R.string.setup_connect_button
+                else -> R.string.setup_pair_button
+            }
+        )
     }
 
     private fun styleGlassStatusPill(
@@ -988,7 +1031,49 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         WhisperSettingsBottomSheet().show(supportFragmentManager, WhisperSettingsBottomSheet.TAG)
     }
 
+    /** Connects to the paired PC, or pairs with one first. */
+    private fun connectOrPair() {
+        if (isPaired) {
+            requestPermissionsAndConnect()
+            return
+        }
+        MicStreamService.clearRefusal()
+        Pairing.start(this)
+        if (supportFragmentManager.findFragmentByTag(PairingBottomSheet.TAG) == null) {
+            PairingBottomSheet().show(supportFragmentManager, PairingBottomSheet.TAG)
+        }
+    }
+
+    private fun onPaired(pcName: String) {
+        Pairing.close()
+        prefs.hasCompletedSetup = true
+        forceSetupScreen = false
+        renderAll()
+        Snackbar.make(binding.root, getString(R.string.pairing_done, pcName), Snackbar.LENGTH_LONG).show()
+        requestPermissionsAndConnect()
+    }
+
     // --- SettingsBottomSheet.Host & WhisperSettingsBottomSheet.Host ---
+
+    override fun onUnpairRequested() {
+        pairingStore.forget()
+        prefs.lastKnownPcIp = ""
+        val state = MicStreamService.uiState.value
+        if (state.isActive) {
+            sendServiceAction(MicStreamService.ACTION_DISCONNECT)
+        } else {
+            MicStreamService.clearRefusal()
+            renderAll()
+        }
+    }
+
+    /** For changes that [MicStreamService] doesn't know about. */
+    private fun renderAll() {
+        val state = MicStreamService.uiState.value
+        updateVisibleScreen(state)
+        renderStudio(state)
+        renderSetup(state, TransportManager.resolveFriendlyDeviceName(this))
+    }
 
     override fun onThemePaletteChanged(palette: ThemePalette) {
         applyThemePalette(palette)
@@ -1045,7 +1130,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
             userDisconnectedThisSession = true
             sendServiceAction(MicStreamService.ACTION_DISCONNECT)
         } else {
-            requestPermissionsAndConnect()
+            connectOrPair()
         }
     }
 

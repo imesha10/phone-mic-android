@@ -28,10 +28,14 @@ import com.phonemic.handy.audio.WhisperConfig
 import com.phonemic.handy.audio.WhisperTelemetry
 import com.phonemic.handy.net.ConnectionSnapshot
 import com.phonemic.handy.net.ConnectionTransport
+import com.phonemic.handy.net.DictationOutbox
+import com.phonemic.handy.net.Refusal
 import com.phonemic.handy.net.TransportManager
+import com.phonemic.handy.pairing.PairingStore
 import com.phonemic.handy.prefs.AppPrefs
 import com.phonemic.handy.prefs.AudioSourceOption
 import com.phonemic.handy.protocol.Protocol
+import com.phonemic.handy.ui.titleRes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,13 +55,17 @@ data class ServiceUiState(
     val deviceName: String = "",
     val isMuted: Boolean = false,
     val isDictating: Boolean = false,
+    /** The dictation was started on the PC, which is then the one to end it. */
+    val dictationFromPc: Boolean = false,
     val isFinishing: Boolean = false,
     val finishingEndsElapsedMs: Long = 0L,
     val isBufferingOffline: Boolean = false,
     val bufferedAudioMs: Int = 0,
     val whisperMode: Boolean = false,
     val dictationStartedElapsedMs: Long = 0L,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    /** Why the PC can't be used. Outlives the service if this phone isn't paired any more. */
+    val refusal: Refusal? = null
 ) {
     val isActive: Boolean
         get() = status != ServiceConnectionStatus.DISCONNECTED
@@ -70,6 +78,8 @@ class MicStreamService : Service() {
 
     private lateinit var prefs: AppPrefs
     private lateinit var transportManager: TransportManager
+    private val outbox: DictationOutbox
+        get() = transportManager.outbox
     private lateinit var audioEngine: AudioCaptureEngine
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stopGeneration = AtomicLong(0L)
@@ -123,19 +133,13 @@ class MicStreamService : Service() {
             onAudioFrame = { bytes, length, meter, telemetry ->
                 if (!isMuted) {
                     val state = _uiState.value
-                    val protect = state.isDictating || pendingOfflineStop
-                    transportManager.enqueueAudioPcm(bytes, length, protect)
+                    outbox.offerAudio(bytes, length)
                     _audioMeter.value = meter
                     if (telemetry.seq > 0L) {
                         _whisperTelemetry.value = telemetry
                     }
-                    if (!state.isConnected && protect && (++offlineUiTick % 5 == 0)) {
-                        _uiState.update {
-                            it.copy(
-                                isBufferingOffline = true,
-                                bufferedAudioMs = transportManager.bufferedProtectedAudioMs()
-                            )
-                        }
+                    if (state.isBufferingOffline && !state.isConnected && (++offlineUiTick % 5 == 0)) {
+                        _uiState.update { it.copy(bufferedAudioMs = outbox.bufferedAudioMs()) }
                     }
                 }
             },
@@ -155,9 +159,9 @@ class MicStreamService : Service() {
             context = this,
             prefs = prefs,
             isMutedProvider = { isMuted },
-            isDictatingProvider = { _uiState.value.isDictating },
             onControlDelivered = { cmd -> handleControlDelivered(cmd) },
-            onStateChanged = { snapshot -> handleConnectionSnapshot(snapshot) }
+            onDictationChanged = { mainHandler.post { syncDictation() } },
+            onStateChanged = { snapshot -> mainHandler.post { handleConnectionSnapshot(snapshot) } }
         )
 
         registerUsbReceiver()
@@ -236,8 +240,7 @@ class MicStreamService : Service() {
             val task = Runnable {
                 backgroundStopRunnable = null
                 if (!isRunning || prefs.runInBackground) return@Runnable
-                val state = _uiState.value
-                if (state.isDictating || state.isFinishing || pendingOfflineStop) {
+                if (isDictationUnderWay()) {
                     // Finish delivering the active take before stopping.
                     stopWhenTakeFinishes = true
                     scheduleBackgroundTakeLimit()
@@ -262,8 +265,7 @@ class MicStreamService : Service() {
             backgroundTakeLimitRunnable = null
             if (!isRunning || !stopWhenTakeFinishes || !_uiState.value.isDictating) return@Runnable
             Log.i(TAG, "Background take reached ${BACKGROUND_TAKE_MAX_MS}ms; finishing it")
-            cancelPendingStop()
-            finishDictationNow(Protocol.CMD_TRIGGER_STOP)
+            finishDictationNow()
         }
         backgroundTakeLimitRunnable = task
         mainHandler.postDelayed(task, BACKGROUND_TAKE_MAX_MS)
@@ -274,10 +276,13 @@ class MicStreamService : Service() {
         backgroundTakeLimitRunnable = null
     }
 
+    /** Also true for a moment after the user ended it, while its last audio is on its way. */
+    private fun isDictationUnderWay(): Boolean =
+        _uiState.value.isDictating || pendingOfflineStop || (!isMuted && outbox.isBusy)
+
     private fun maybeStopAfterBackgroundTake() {
         if (!stopWhenTakeFinishes || prefs.runInBackground) return
-        val state = _uiState.value
-        if (!state.isDictating && !state.isFinishing && !pendingOfflineStop) {
+        if (!isDictationUnderWay()) {
             stopWhenTakeFinishes = false
             mainHandler.post {
                 if (isRunning && !prefs.runInBackground) {
@@ -309,64 +314,51 @@ class MicStreamService : Service() {
         if (!isRunning) return
         val state = _uiState.value
         when {
-            !state.isDictating -> {
-                if (!state.isConnected) return
-                if (isMuted) {
-                    setMuted(false)
-                }
-                pendingOfflineStop = false
-                cancelOfflineRecoveryTimeout()
-                cancelPendingStop()
-                _uiState.update {
-                    it.copy(
-                        isDictating = true,
-                        isFinishing = false,
-                        finishingEndsElapsedMs = 0L,
-                        isBufferingOffline = false,
-                        bufferedAudioMs = 0,
-                        dictationStartedElapsedMs = SystemClock.elapsedRealtime(),
-                        errorMessage = null
-                    )
-                }
-                // Use idempotent trigger_start / trigger_stop so reconnect resync never flips parity.
-                transportManager.enqueueControl(Protocol.CMD_TRIGGER_START)
-                syncPowerLocks()
-                updateNotification()
-            }
-            state.isFinishing -> {
-                // Second tap during tail countdown: finish immediately (even while reconnecting).
-                cancelPendingStop()
-                finishDictationNow(Protocol.CMD_TRIGGER_STOP)
-            }
-            else -> {
-                // First tap to stop: honor customizable end-of-recording delay (even while reconnecting).
-                scheduleStopWithDelay(Protocol.CMD_TRIGGER_STOP)
-            }
+            !state.isDictating -> startDictation()
+            // Second tap during tail countdown: finish immediately (even while reconnecting).
+            state.isFinishing -> finishDictationNow()
+            // First tap to stop: honor customizable end-of-recording delay (even while reconnecting).
+            else -> scheduleStopWithDelay()
         }
     }
 
     private fun handleTriggerStart() {
         if (!isRunning) return
         val state = _uiState.value
-        if (state.isDictating && state.isFinishing) {
-            // User re-pressed Hold-to-Talk during the tail countdown -> seamlessly continue the same take!
-            cancelPendingStop()
-            _uiState.update {
-                it.copy(isFinishing = false, finishingEndsElapsedMs = 0L)
+        when {
+            !state.isDictating -> startDictation()
+            state.isFinishing -> {
+                // User re-pressed Hold-to-Talk during the tail countdown -> seamlessly continue the same take!
+                cancelPendingStop()
+                _uiState.update {
+                    it.copy(isFinishing = false, finishingEndsElapsedMs = 0L)
+                }
+                updateNotification()
             }
-            updateNotification()
-            return
         }
-        if (!state.isConnected) return
+    }
+
+    private fun handleTriggerStop() {
+        val state = _uiState.value
+        // Letting go of the button doesn't end a dictation that was started on the PC.
+        if (!isRunning || !state.isDictating || state.dictationFromPc) return
+        scheduleStopWithDelay()
+    }
+
+    private fun startDictation() {
+        if (!_uiState.value.isConnected) return
         if (isMuted) {
             setMuted(false)
         }
-        pendingOfflineStop = false
-        cancelOfflineRecoveryTimeout()
+        if (!outbox.startFromPhone()) {
+            syncDictation() // One is running on the PC already; this phone now takes part in it.
+            return
+        }
         cancelPendingStop()
         _uiState.update {
             it.copy(
                 isDictating = true,
+                dictationFromPc = false,
                 isFinishing = false,
                 finishingEndsElapsedMs = 0L,
                 isBufferingOffline = false,
@@ -375,21 +367,53 @@ class MicStreamService : Service() {
                 errorMessage = null
             )
         }
-        transportManager.enqueueControl(Protocol.CMD_TRIGGER_START)
         syncPowerLocks()
         updateNotification()
     }
 
-    private fun handleTriggerStop() {
-        if (!isRunning || !_uiState.value.isDictating) return
-        scheduleStopWithDelay(Protocol.CMD_TRIGGER_STOP)
+    /** Shows a dictation that the PC started or ended. */
+    private fun syncDictation() {
+        if (!isRunning) return
+        val state = _uiState.value
+        val running = if (isMuted) null else outbox.running
+        when {
+            running == null -> if (state.isDictating) {
+                cancelPendingStop()
+                cancelOfflineRecoveryTimeout()
+                _uiState.update { it.withoutDictation() }
+            }
+            running.startedOnPc && state.dictationStartedElapsedMs != running.startedAtMs -> {
+                cancelPendingStop()
+                _uiState.update {
+                    it.withoutDictation().copy(
+                        isDictating = true,
+                        dictationFromPc = true,
+                        dictationStartedElapsedMs = running.startedAtMs,
+                        errorMessage = null
+                    )
+                }
+            }
+            // The phone's own is on screen since the user started it.
+        }
+        syncPowerLocks()
+        updateNotification()
+        maybeStopAfterBackgroundTake()
     }
 
-    private fun scheduleStopWithDelay(stopCmd: String) {
+    private fun ServiceUiState.withoutDictation() = copy(
+        isDictating = false,
+        dictationFromPc = false,
+        isFinishing = false,
+        finishingEndsElapsedMs = 0L,
+        isBufferingOffline = false,
+        bufferedAudioMs = 0,
+        dictationStartedElapsedMs = 0L
+    )
+
+    private fun scheduleStopWithDelay() {
         val delayMs = prefs.stopDelayMs.toLong().coerceIn(0L, AppPrefs.MAX_STOP_DELAY_MS.toLong())
         if (delayMs <= 0L) {
-            cancelPendingStop()
-            finishDictationNow(stopCmd)
+            finishDictationNow()
             return
         }
 
@@ -406,76 +430,65 @@ class MicStreamService : Service() {
             // Intentionally runs even if Wi-Fi dipped during the tail delay so the
             // queued stop flushes right behind the buffered tail upon reconnect.
             if (stopGeneration.get() == gen && isRunning && _uiState.value.isDictating) {
-                finishDictationNow(stopCmd)
+                finishDictationNow()
             }
         }
         pendingStopRunnable = task
         mainHandler.postDelayed(task, delayMs)
     }
 
-    private fun finishDictationNow(stopCmd: String) {
+    private fun finishDictationNow() {
+        cancelPendingStop()
         // Strictly enqueued after all audio frames captured up to this exact moment.
-        transportManager.enqueueControl(stopCmd)
+        if (_uiState.value.dictationFromPc) outbox.finishPcDictation() else outbox.stopFromPhone()
 
-        val connectedNow = _uiState.value.isConnected
-        if (connectedNow) {
-            pendingOfflineStop = false
+        _uiState.update { it.withoutDictation() }
+        if (_uiState.value.isConnected) {
+            // The last audio and the stop are on their way; see handleControlDelivered().
             cancelOfflineRecoveryTimeout()
-            _uiState.update {
-                it.copy(
-                    isDictating = false,
-                    isFinishing = false,
-                    finishingEndsElapsedMs = 0L,
-                    isBufferingOffline = false,
-                    bufferedAudioMs = 0,
-                    dictationStartedElapsedMs = 0L
-                )
-            }
-            syncPowerLocks()
-            // Stopping clears the outbound queue, so wait for handleControlDelivered() to confirm
-            // the PC got trigger_stop. The delayed check covers a link that dies before then.
-            mainHandler.postDelayed({ maybeStopAfterBackgroundTake() }, BACKGROUND_GRACE_MS)
         } else {
-            // Finished speaking during a brief outage: keep the spooled audio + stop
-            // command safe while TransportManager reconnects within the grace window.
-            pendingOfflineStop = true
-            audioEngine.stop()
-            _audioMeter.value = AudioMeterFrame.SILENT
-            _whisperTelemetry.value = WhisperTelemetry.IDLE
-            scheduleOfflineRecoveryTimeout()
-            _uiState.update {
-                it.copy(
-                    isDictating = false,
-                    isFinishing = false,
-                    finishingEndsElapsedMs = 0L,
-                    isBufferingOffline = true,
-                    bufferedAudioMs = transportManager.bufferedProtectedAudioMs(),
-                    dictationStartedElapsedMs = 0L
-                )
-            }
-            syncPowerLocks()
+            // Finished speaking during a brief outage: keep the audio + stop command safe while
+            // TransportManager reconnects within the grace window.
+            waitToDeliverOffline()
         }
+        syncPowerLocks()
         updateNotification()
     }
 
+    /** The user is done, but the PC can't be told yet. Nothing more is recorded. */
+    private fun waitToDeliverOffline() {
+        pendingOfflineStop = true
+        audioEngine.stop()
+        _audioMeter.value = AudioMeterFrame.SILENT
+        _whisperTelemetry.value = WhisperTelemetry.IDLE
+        scheduleOfflineRecoveryTimeout()
+        _uiState.update {
+            it.copy(isBufferingOffline = true, bufferedAudioMs = outbox.bufferedAudioMs())
+        }
+    }
+
     private fun handleControlDelivered(cmd: String) {
-        if (cmd != Protocol.CMD_TRIGGER_STOP) return
-        if (!pendingOfflineStop) {
-            mainHandler.post { maybeStopAfterBackgroundTake() }
-        } else {
-            pendingOfflineStop = false
-            mainHandler.post {
+        if (cmd != Protocol.CMD_TRIGGER_STOP && cmd != Protocol.CMD_DICTATION_FINISH) return
+        mainHandler.post {
+            if (!isRunning) return@post
+            if (pendingOfflineStop && !outbox.hasUnsentStop()) {
+                pendingOfflineStop = false
                 cancelOfflineRecoveryTimeout()
                 _uiState.update {
                     it.copy(isBufferingOffline = false, bufferedAudioMs = 0)
                 }
-                syncPowerLocks()
-                if (isRunning) {
-                    updateNotification()
-                }
-                maybeStopAfterBackgroundTake()
+                updateNotification()
             }
+            onDictationMaybeOver()
+            // Normally the PC says when it has stopped, but don't depend on that.
+            mainHandler.postDelayed({ onDictationMaybeOver() }, DictationOutbox.TAIL_MS + 100L)
         }
+    }
+
+    private fun onDictationMaybeOver() {
+        if (!isRunning) return
+        syncPowerLocks()
+        maybeStopAfterBackgroundTake()
     }
 
     private fun scheduleOfflineRecoveryTimeout() {
@@ -487,20 +500,12 @@ class MicStreamService : Service() {
                 Log.w(TAG, "Offline recovery timeout (${OFFLINE_RECOVERY_TIMEOUT_MS}ms) expired; clearing buffered take")
                 pendingOfflineStop = false
                 cancelPendingStop()
-                transportManager.clearProtectedSpool()
+                outbox.dropDictation()
                 audioEngine.stop()
                 _audioMeter.value = AudioMeterFrame.SILENT
                 _whisperTelemetry.value = WhisperTelemetry.IDLE
                 _uiState.update {
-                    it.copy(
-                        isDictating = false,
-                        isFinishing = false,
-                        finishingEndsElapsedMs = 0L,
-                        isBufferingOffline = false,
-                        bufferedAudioMs = 0,
-                        dictationStartedElapsedMs = 0L,
-                        errorMessage = getString(R.string.error_offline_sync_timeout)
-                    )
+                    it.withoutDictation().copy(errorMessage = getString(R.string.error_offline_sync_timeout))
                 }
                 syncPowerLocks()
                 updateNotification()
@@ -554,6 +559,11 @@ class MicStreamService : Service() {
             updateNotification()
             return
         }
+        val pc = PairingStore(this).pc
+        if (pc == null) {
+            stopStreamingAndSelf()
+            return
+        }
         isRunning = true
         // Mute is a privacy choice: only the user undoes it, never an automatic reconnect.
         isMuted = prefs.micMuted
@@ -571,115 +581,81 @@ class MicStreamService : Service() {
                 hostName = "",
                 isMuted = isMuted,
                 isDictating = false,
+                dictationFromPc = false,
                 isFinishing = false,
                 finishingEndsElapsedMs = 0L,
                 isBufferingOffline = false,
                 bufferedAudioMs = 0,
                 whisperMode = currentWhisper,
                 dictationStartedElapsedMs = 0L,
-                errorMessage = null
+                errorMessage = null,
+                refusal = null
             )
         }
         syncPowerLocks()
         updateNotification()
-        transportManager.start()
+        transportManager.start(pc)
     }
 
     private fun handleConnectionSnapshot(snapshot: ConnectionSnapshot) {
         if (!isRunning) return
 
-        val nextStatus = when {
+        if (snapshot.refusal == Refusal.NOT_PAIRED) {
+            Log.i(TAG, "The PC has forgotten this phone; pairing again is the only way back")
+            PairingStore(this).forget()
+            stopStreamingAndSelf(snapshot.refusal)
+            return
+        }
+
+        val status = when {
             snapshot.connected && snapshot.transport == ConnectionTransport.USB ->
                 ServiceConnectionStatus.CONNECTED_USB
             snapshot.connected && snapshot.transport == ConnectionTransport.WIFI ->
                 ServiceConnectionStatus.CONNECTED_WIFI
             else -> ServiceConnectionStatus.SEARCHING
         }
+        _uiState.update {
+            it.copy(status = status, hostName = snapshot.hostName, refusal = snapshot.refusal)
+        }
 
         if (snapshot.connected) {
             prefs.hasCompletedSetup = true
             cancelOfflineRecoveryTimeout()
-            if (!transportManager.hasProtectedSpool()) {
-                pendingOfflineStop = false
-            }
+            pendingOfflineStop = outbox.hasUnsentStop()
             _uiState.update {
                 it.copy(
-                    status = nextStatus,
-                    hostName = snapshot.hostName,
                     isBufferingOffline = pendingOfflineStop,
-                    bufferedAudioMs = if (pendingOfflineStop) transportManager.bufferedProtectedAudioMs() else 0,
-                    errorMessage = snapshot.errorMessage
+                    bufferedAudioMs = if (pendingOfflineStop) outbox.bufferedAudioMs() else 0,
+                    errorMessage = null
                 )
             }
             if (!isMuted && !audioEngine.isCapturing) {
                 audioEngine.start(prefs.audioSource)
             }
+        } else if (_uiState.value.isDictating) {
+            // Keep capturing seamlessly into the 12 s outage buffer while TransportManager
+            // reconnects in the background!
+            scheduleOfflineRecoveryTimeout()
+            _uiState.update {
+                it.copy(isBufferingOffline = true, bufferedAudioMs = outbox.bufferedAudioMs())
+            }
+            if (!audioEngine.isCapturing) {
+                audioEngine.start(prefs.audioSource)
+            }
+        } else if (outbox.hasUnsentStop()) {
+            waitToDeliverOffline()
         } else {
-            val current = _uiState.value
-            val keepCapturingForActiveTake = current.isDictating && !isMuted
-            val waitingToFlushCompletedTake = pendingOfflineStop && transportManager.hasProtectedSpool()
-
-            when {
-                keepCapturingForActiveTake -> {
-                    // Keep capturing seamlessly into the 12 s outage spool while
-                    // TransportManager reconnects in the background!
-                    scheduleOfflineRecoveryTimeout()
-                    _uiState.update {
-                        it.copy(
-                            status = nextStatus,
-                            hostName = snapshot.hostName,
-                            isBufferingOffline = true,
-                            bufferedAudioMs = transportManager.bufferedProtectedAudioMs(),
-                            errorMessage = snapshot.errorMessage
-                        )
-                    }
-                    if (!audioEngine.isCapturing) {
-                        audioEngine.start(prefs.audioSource)
-                    }
-                }
-                waitingToFlushCompletedTake -> {
-                    scheduleOfflineRecoveryTimeout()
-                    _audioMeter.value = AudioMeterFrame.SILENT
-                    _whisperTelemetry.value = WhisperTelemetry.IDLE
-                    if (audioEngine.isCapturing) {
-                        audioEngine.stop()
-                    }
-                    _uiState.update {
-                        it.copy(
-                            status = nextStatus,
-                            hostName = snapshot.hostName,
-                            isBufferingOffline = true,
-                            bufferedAudioMs = transportManager.bufferedProtectedAudioMs(),
-                            errorMessage = snapshot.errorMessage
-                        )
-                    }
-                }
-                else -> {
-                    cancelPendingStop()
-                    _audioMeter.value = AudioMeterFrame.SILENT
-                    _whisperTelemetry.value = WhisperTelemetry.IDLE
-                    if (audioEngine.isCapturing) {
-                        audioEngine.stop()
-                    }
-                    _uiState.update {
-                        it.copy(
-                            status = nextStatus,
-                            hostName = snapshot.hostName,
-                            isDictating = false,
-                            isFinishing = false,
-                            finishingEndsElapsedMs = 0L,
-                            isBufferingOffline = false,
-                            bufferedAudioMs = 0,
-                            dictationStartedElapsedMs = 0L,
-                            errorMessage = snapshot.errorMessage
-                        )
-                    }
-                }
+            pendingOfflineStop = false
+            _audioMeter.value = AudioMeterFrame.SILENT
+            _whisperTelemetry.value = WhisperTelemetry.IDLE
+            if (audioEngine.isCapturing) {
+                audioEngine.stop()
             }
         }
 
         syncPowerLocks()
         updateNotification()
+        maybeStopAfterBackgroundTake()
     }
 
     private fun setMuted(muted: Boolean) {
@@ -690,35 +666,25 @@ class MicStreamService : Service() {
             cancelPendingStop()
             cancelOfflineRecoveryTimeout()
             audioEngine.stop()
-            transportManager.clearProtectedSpool()
+            outbox.mute()
             _audioMeter.value = AudioMeterFrame.SILENT
             _whisperTelemetry.value = WhisperTelemetry.IDLE
-            transportManager.enqueueControl(Protocol.CMD_MUTE)
         } else {
-            transportManager.enqueueControl(Protocol.CMD_UNMUTE)
+            outbox.unmute()
             if (_uiState.value.isConnected) {
                 audioEngine.start(prefs.audioSource)
             }
         }
         _uiState.update {
-            it.copy(
-                isMuted = muted,
-                isDictating = if (muted) false else it.isDictating,
-                isFinishing = if (muted) false else it.isFinishing,
-                finishingEndsElapsedMs = if (muted) 0L else it.finishingEndsElapsedMs,
-                isBufferingOffline = if (muted) false else it.isBufferingOffline,
-                bufferedAudioMs = if (muted) 0 else it.bufferedAudioMs,
-                dictationStartedElapsedMs = if (muted) 0L else it.dictationStartedElapsedMs
-            )
+            if (muted) it.withoutDictation().copy(isMuted = true) else it.copy(isMuted = false)
         }
-        updateNotification()
-        if (muted) {
-            // Muting from the notification ends a background take, so nothing is left to wait for.
-            maybeStopAfterBackgroundTake()
-        }
+        // Unmuting joins a dictation still running on the PC. Muting from the notification ends a
+        // background take, so then nothing is left to wait for.
+        syncDictation()
     }
 
-    private fun stopStreamingAndSelf() {
+    /** Stops everything. [refusal] stays on screen as the reason. */
+    private fun stopStreamingAndSelf(refusal: Refusal? = null) {
         isRunning = false
         isMuted = false
         pendingOfflineStop = false
@@ -740,12 +706,14 @@ class MicStreamService : Service() {
                 hostName = "",
                 isMuted = false,
                 isDictating = false,
+                dictationFromPc = false,
                 isFinishing = false,
                 finishingEndsElapsedMs = 0L,
                 isBufferingOffline = false,
                 bufferedAudioMs = 0,
                 dictationStartedElapsedMs = 0L,
-                errorMessage = null
+                errorMessage = null,
+                refusal = refusal
             )
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -781,8 +749,8 @@ class MicStreamService : Service() {
             state.isBufferingOffline -> getString(R.string.notif_buffering_offline)
             state.isFinishing && state.isConnected -> getString(R.string.notif_finishing)
             state.isDictating && state.isConnected -> getString(R.string.notif_dictating)
-            state.status == ServiceConnectionStatus.CONNECTED_USB -> getString(R.string.notif_streaming_usb)
-            state.status == ServiceConnectionStatus.CONNECTED_WIFI -> getString(R.string.notif_streaming_wifi)
+            state.status == ServiceConnectionStatus.CONNECTED_USB -> getString(R.string.notif_connected_usb)
+            state.status == ServiceConnectionStatus.CONNECTED_WIFI -> getString(R.string.notif_connected_wifi)
             else -> getString(R.string.notif_searching)
         }
         val title = if (state.whisperMode && (state.isConnected || state.isDictating) && !state.isMuted) {
@@ -793,6 +761,7 @@ class MicStreamService : Service() {
 
         val subtitle = when {
             state.isBufferingOffline -> getString(R.string.notif_subtitle_buffering)
+            state.refusal != null -> getString(state.refusal.titleRes)
             state.errorMessage != null -> state.errorMessage
             state.hostName.isNotBlank() -> state.hostName
             else -> getString(R.string.notif_subtitle_waiting)
@@ -842,7 +811,7 @@ class MicStreamService : Service() {
         val state = _uiState.value
         val searchDormant = transportManager.isSearchDormant
         val needWakeLock = isRunning && (
-            state.isDictating || state.isFinishing || pendingOfflineStop ||
+            isDictationUnderWay() ||
                 (prefs.runInBackground && !searchDormant)
         )
         val needWifiLock = isRunning && (
@@ -955,6 +924,7 @@ class MicStreamService : Service() {
                 hostName = "",
                 isMuted = false,
                 isDictating = false,
+                dictationFromPc = false,
                 isFinishing = false,
                 finishingEndsElapsedMs = 0L,
                 isBufferingOffline = false,
@@ -1000,6 +970,11 @@ class MicStreamService : Service() {
 
         private val _whisperTelemetry = MutableStateFlow(WhisperTelemetry.IDLE)
         val whisperTelemetry: StateFlow<WhisperTelemetry> = _whisperTelemetry.asStateFlow()
+
+        /** The user is dealing with it. */
+        fun clearRefusal() {
+            _uiState.update { it.copy(refusal = null) }
+        }
 
         /** Hot-updates live Whisper DSP parameters with zero audio glitch or reconnect. */
         fun updateLiveWhisperConfig(config: WhisperConfig) {

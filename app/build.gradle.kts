@@ -6,12 +6,12 @@ plugins {
 val appVersionName = (project.findProperty("versionName") as String?)
     ?.takeIf { it.isNotBlank() }
     ?: System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
-    ?: "1.8.1"
+    ?: "1.9.0"
 
 val appVersionCode = (project.findProperty("versionCode") as String?)
     ?.toIntOrNull()
     ?: System.getenv("APP_VERSION_CODE")?.toIntOrNull()
-    ?: 10
+    ?: 11
 
 android {
     namespace = "com.phonemic.handy"
@@ -79,6 +79,12 @@ android {
         buildConfig = true
     }
 
+    // Run by both kinds of tests: on the building machine, and on an emulator or phone.
+    sourceSets {
+        getByName("test").java.srcDir("src/sharedTest/java")
+        getByName("androidTest").java.srcDir("src/sharedTest/java")
+    }
+
     lint {
         abortOnError = false
     }
@@ -94,4 +100,9 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
