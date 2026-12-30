@@ -126,7 +126,7 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          NOTES="Signed release **${TAG}** of **Phone Mic for Handy** (Android 12+, USB + Wi-Fi)."
+          NOTES="Signed release **${TAG}** of **Phone Mic for Handy** (Android 12+, USB + Wi-Fi). Needs a Handy release with **Pair a phone** in its settings: update both apps, then pair them."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$OUT_APK" --clobber
             gh release edit "$TAG" --title "Phone Mic for Handy ${TAG}" --notes "$NOTES" --latest
