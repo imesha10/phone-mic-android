@@ -50,6 +50,9 @@ class HandyServer : Closeable {
     val triggers: List<String>
         get() = tell("status").getJSONArray("triggers").let { all -> List(all.length()) { all.getString(it) } }
 
+    /** Whether the phone has said that it's muted. */
+    val isPhoneMuted: Boolean get() = tell("status").getBoolean("muted")
+
     /** The frames of the last recording. The tests fill each with one number. */
     val recordedFrames: List<Int>
         get() = tell("recorded").getJSONArray("recorded").let { all -> List(all.length()) { all.getInt(it) } }

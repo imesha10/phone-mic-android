@@ -164,9 +164,10 @@ class PhoneMicAppTest {
         waitFor("the stop") { handy.triggers.last() == "Stop" }
         waitFor("the phone to show it") { !state.isDictating }
 
-        // Nothing is sent for a dictation while muted.
+        // Nothing is sent for a dictation while muted. The end of the last one may still be on its
+        // way, but it arrives before the PC hears about the mute.
         tap(R.id.btnStudioMute)
-        waitFor("mute") { state.isMuted }
+        waitFor("mute") { state.isMuted && handy.isPhoneMuted }
         handy.tell("start 0")
         Thread.sleep(500)
         assertTrue(!state.isDictating)
