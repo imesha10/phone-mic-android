@@ -17,6 +17,12 @@ class RetryPolicyTest {
     }
 
     @Test
+    fun saysThatNothingAnswersAfterAFewSearches() {
+        assertFalse(RetryPolicy.isUnanswered(misses = 5))
+        assertTrue(RetryPolicy.isUnanswered(misses = 6))
+    }
+
+    @Test
     fun longBackgroundSearchGoesDormant() {
         val limit = RetryPolicy.DORMANT_AFTER_MISSES
         assertFalse(RetryPolicy.isDormant(limit, appInBackground = true))

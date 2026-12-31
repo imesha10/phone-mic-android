@@ -28,8 +28,11 @@ enum class PairingFailure {
 sealed interface PairingState {
     data object Idle : PairingState
 
-    /** Looking for a PC that is waiting for a phone. [outdated] is set if one needs an update first. */
-    data class Searching(val outdated: Refusal? = null) : PairingState
+    /**
+     * Looking for a PC that is waiting for a phone. [refusal] says what is still missing if one was
+     * found that isn't, and [noAnswer] that there hasn't been any for a while.
+     */
+    data class Searching(val refusal: Refusal? = null, val noAnswer: Boolean = false) : PairingState
 
     /** Both screens show [code]. [confirmed] once the user accepted it here. */
     data class Comparing(val pcName: String, val code: String, val confirmed: Boolean = false) : PairingState
@@ -49,7 +52,8 @@ class PairingAttempt(
     private val search: (visit: (PcRoute) -> Boolean) -> Unit,
     private val save: (PairedPc, PcRoute) -> Boolean,
     private val onState: (PairingState) -> Unit,
-    private val searchWindowMs: Long = SEARCH_WINDOW_MS
+    private val searchWindowMs: Long = SEARCH_WINDOW_MS,
+    private val noAnswerAfterMs: Long = NO_ANSWER_AFTER_MS
 ) {
     private class Comparison(val link: SecureLink, val pcName: String, val code: String) {
         var confirmedHere = false
@@ -109,23 +113,29 @@ class PairingAttempt(
 
     private fun pair(): PairingState {
         val deadline = nowMs() + searchWindowMs
-        var outdated: Refusal? = null
+        var refusal: Refusal? = null
+        var lastAnswerMs = nowMs()
         while (!cancelled && nowMs() < deadline) {
-            onState(PairingState.Searching(outdated))
+            val noAnswer = nowMs() - lastAnswerMs >= noAnswerAfterMs
+            if (noAnswer) refusal = null // One lost answer doesn't mean that the PC is gone.
+            onState(PairingState.Searching(refusal, noAnswer))
             val roundStart = nowMs()
             var found: Pair<PcRoute, ConnectResult.Connected>? = null
-            var seenOutdated: Refusal? = null
+            var seen: Refusal? = null
             search visit@{ route ->
                 if (cancelled) return@visit true
                 when (val result = client.requestPairing(route)) {
                     is ConnectResult.Connected -> found = route to result
                     is ConnectResult.Refused ->
-                        if (result.reason != Refusal.NOT_PAIRING) seenOutdated = result.reason
+                        if (seen == null || result.reason != Refusal.NOT_PAIRING) seen = result.reason
                     ConnectResult.Failed -> {}
                 }
                 found != null
             }
-            outdated = seenOutdated
+            if (seen != null) {
+                refusal = seen
+                lastAnswerMs = nowMs()
+            }
             found?.let { (route, connected) ->
                 connected.link.use { link -> pairWith(route, link, connected.hello.hostName) }?.let { return it }
             }
@@ -222,6 +232,7 @@ class PairingAttempt(
 
     companion object {
         const val SEARCH_WINDOW_MS = 120_000L
+        const val NO_ANSWER_AFTER_MS = 10_000L
         private const val SEARCH_INTERVAL_MS = 1_500L
         private const val REPLY_TIMEOUT_MS = 10_000L
 

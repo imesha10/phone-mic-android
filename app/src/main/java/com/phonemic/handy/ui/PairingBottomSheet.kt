@@ -14,6 +14,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.phonemic.handy.R
 import com.phonemic.handy.databinding.BottomSheetPairingBinding
+import com.phonemic.handy.net.Refusal
 import com.phonemic.handy.pairing.Pairing
 import com.phonemic.handy.pairing.PairingFailure
 import com.phonemic.handy.pairing.PairingState
@@ -60,20 +61,29 @@ class PairingBottomSheet : BottomSheetDialogFragment() {
         binding.progressPairing.isVisible = state is PairingState.Searching
         binding.tvPairingCode.isVisible = state is PairingState.Comparing
         when (state) {
-            is PairingState.Searching -> {
-                val outdated = state.outdated
-                show(
+            is PairingState.Searching -> when {
+                state.refusal == Refusal.NOT_PAIRING -> show(
+                    title = getString(R.string.pairing_found_title),
+                    message = getString(R.string.pairing_found),
+                    hint = getString(R.string.pairing_found_hint),
+                    action = null
+                )
+                state.refusal != null -> show(
+                    title = getString(state.refusal.titleRes),
+                    message = getString(state.refusal.detailRes),
+                    hint = getString(R.string.pairing_searching),
+                    action = null
+                )
+                state.noAnswer -> show(
+                    title = getString(R.string.no_answer),
+                    message = getString(R.string.no_answer_detail),
+                    hint = getString(R.string.pairing_searching_hint),
+                    action = null
+                )
+                else -> show(
                     title = getString(R.string.pairing_title),
                     message = getString(R.string.pairing_searching),
-                    hint = if (outdated == null) {
-                        getString(R.string.pairing_searching_hint)
-                    } else {
-                        getString(
-                            R.string.pairing_outdated_hint,
-                            getString(outdated.titleRes),
-                            getString(outdated.detailRes)
-                        )
-                    },
+                    hint = getString(R.string.pairing_searching_hint),
                     action = null
                 )
             }

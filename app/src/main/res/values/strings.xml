@@ -41,10 +41,15 @@
     <string name="refusal_not_paired">This PC no longer knows this phone</string>
     <string name="refusal_not_paired_detail">Pair again to use it.</string>
 
+    <string name="no_answer">No answer from your PC</string>
+    <string name="no_answer_detail">Make sure Handy is open. If it is, turn this phone\'s Wi-Fi off and on again, or plug the phone into the PC.</string>
+
     <string name="pairing_title">Pair with Handy</string>
     <string name="pairing_searching">On your PC, open Handy\'s settings. In General, under Sound, click Pair a phone.</string>
     <string name="pairing_searching_hint">This phone has to be on the same Wi-Fi as the PC, or plugged in over USB.</string>
-    <string name="pairing_outdated_hint">%1$s. %2$s</string>
+    <string name="pairing_found_title">Found your PC</string>
+    <string name="pairing_found">Now click Pair a phone in Handy\'s settings. It\'s in General, under Sound.</string>
+    <string name="pairing_found_hint">Then both screens show a code to compare.</string>
     <string name="pairing_code">%1$s %2$s</string>
     <string name="pairing_compare_title">Does %1$s show the same code?</string>
     <string name="pairing_compare_hint">If the codes are different, tap Cancel. Something else may be pretending to be your PC.</string>

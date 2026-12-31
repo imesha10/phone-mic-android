@@ -19,8 +19,8 @@ import java.net.SocketTimeoutException
  * network. It can't tell whether it's the right one; [HandyClient] does.
  */
 class PcFinder(private val context: Context, private val prefs: AppPrefs) {
-    /** Skips the address used last once it has failed, so searching doesn't wait for it again. */
-    private var skipLastAddress = false
+    /** Set once the address used last has failed. Searching then no longer waits for it first. */
+    private var lastAddressFailed = false
 
     /** Passes each possibility to [visit] until it returns true. */
     fun search(visit: (PcRoute) -> Boolean) {
@@ -32,17 +32,23 @@ class PcFinder(private val context: Context, private val prefs: AppPrefs) {
             return
         }
 
-        val lastIp = prefs.lastKnownPcIp
-        if (lastIp.isNotBlank() && !skipLastAddress) {
-            if (visit(wifi(lastIp, prefs.lastKnownPcPort).copy(connectTimeoutMs = FAST_WIFI_TIMEOUT_MS))) return
-            skipLastAddress = true
+        val last = prefs.lastKnownPcIp.takeIf { it.isNotBlank() }
+            ?.let { wifi(it, prefs.lastKnownPcPort).copy(connectTimeoutMs = FAST_WIFI_TIMEOUT_MS) }
+        val lastComesFirst = last != null && !lastAddressFailed
+        if (last != null && lastComesFirst) {
+            if (visit(last)) return
+            lastAddressFailed = true
         }
-        discover(visit)
+        val answered = HashSet<String>()
+        if (discover(answered, visit)) return
+        // Never give up on it. Networks lose broadcasts and the answers to them, and a PC that no
+        // longer knows how to reach this phone learns it from being contacted directly.
+        if (last != null && !lastComesFirst && last.host !in answered) visit(last)
     }
 
-    /** Tries the address used last again, even if it has failed before. */
+    /** Tries the address used last first again, even if it has failed before. */
     fun reset() {
-        skipLastAddress = false
+        lastAddressFailed = false
     }
 
     /** Remembers an address that worked, for reconnecting without a search. */
@@ -50,7 +56,7 @@ class PcFinder(private val context: Context, private val prefs: AppPrefs) {
         if (route.transport != ConnectionTransport.WIFI) return
         prefs.lastKnownPcIp = route.host
         prefs.lastKnownPcPort = route.port
-        skipLastAddress = false
+        lastAddressFailed = false
     }
 
     private fun wifi(host: String, port: Int) =
@@ -58,9 +64,10 @@ class PcFinder(private val context: Context, private val prefs: AppPrefs) {
 
     /**
      * Asks on the local network for [DISCOVERY_WINDOW_MS]. Goes on to the next answer when one
-     * turns out to be the wrong PC, so nobody can get in the way by answering first.
+     * turns out to be the wrong PC, so nobody can get in the way by answering first. Adds who
+     * answered to [answered], and returns true once [visit] has.
      */
-    private fun discover(visit: (PcRoute) -> Boolean) {
+    private fun discover(answered: MutableSet<String>, visit: (PcRoute) -> Boolean): Boolean {
         val multicastLock = acquireMulticastLock()
         try {
             DatagramSocket().use { socket ->
@@ -75,23 +82,22 @@ class PcFinder(private val context: Context, private val prefs: AppPrefs) {
                 }
 
                 val buffer = ByteArray(2048)
-                val visited = HashSet<String>()
                 val deadline = SystemClock.elapsedRealtime() + DISCOVERY_WINDOW_MS
-                while (visited.size < MAX_OFFERS) {
+                while (answered.size < MAX_OFFERS) {
                     // Answers that came in during a slow visit are still read after the deadline.
                     socket.soTimeout = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L).toInt()
                     val answer = DatagramPacket(buffer, buffer.size)
                     try {
                         socket.receive(answer)
                     } catch (_: SocketTimeoutException) {
-                        return
+                        return false
                     }
                     val ip = answer.address?.hostAddress ?: continue
                     val offer = Protocol.parseDiscoveryOffer(ip, answer.data, answer.length)
-                    if (offer != null && visited.add(ip)) {
-                        if (visit(wifi(ip, offer.tcpPort))) return
+                    if (offer != null && answered.add(ip)) {
+                        if (visit(wifi(ip, offer.tcpPort))) return true
                     } else if (SystemClock.elapsedRealtime() >= deadline) {
-                        return
+                        return false
                     }
                 }
             }
@@ -103,6 +109,7 @@ class PcFinder(private val context: Context, private val prefs: AppPrefs) {
             } catch (_: Exception) {
             }
         }
+        return false
     }
 
     private fun acquireMulticastLock(): WifiManager.MulticastLock? = try {

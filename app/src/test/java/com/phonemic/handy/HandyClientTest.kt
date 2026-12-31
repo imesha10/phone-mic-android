@@ -125,6 +125,29 @@ class HandyClientTest {
         assertEquals("Every try is another chance to guess", 1, visits.get())
     }
 
+    @Test
+    fun saysWhenNoPcAnswersThePairing() {
+        val states = CopyOnWriteArrayList<PairingState>()
+        var rounds = 0
+        val old = pc { it.answerVersion("""{"ok":false,"host_name":"PC","error":"unsupported version"}""") }
+        PairingAttempt(
+            client = phone,
+            search = { visit -> if (++rounds == 1) visit(old) },
+            save = { _, _ -> throw AssertionError("Must not be saved") },
+            onState = { states += it },
+            searchWindowMs = 5_500L,
+            noAnswerAfterMs = 3_750L
+        ).run()
+        val expected = listOf(
+            PairingState.Searching(),
+            PairingState.Searching(Refusal.UPDATE_HANDY),
+            PairingState.Searching(Refusal.UPDATE_HANDY), // One search without an answer proves nothing.
+            PairingState.Searching(noAnswer = true),
+            PairingState.Failed(PairingFailure.TIMED_OUT)
+        )
+        assertEquals(expected, states.toList())
+    }
+
     private object TrustAnyone : X509TrustManager {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit

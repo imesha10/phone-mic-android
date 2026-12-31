@@ -58,6 +58,7 @@ class PhoneMicAppTest {
         AppPrefs(ApplicationProvider.getApplicationContext()).run {
             hasCompletedSetup = false
             micMuted = false
+            lastKnownPcIp = ""
         }
         app = ActivityScenario.launch(MainActivity::class.java)
     }
@@ -104,7 +105,12 @@ class PhoneMicAppTest {
     private fun pair() {
         assertEquals(string(R.string.setup_pair_button), textOf(R.id.btnSetupConnect))
         tap(R.id.btnSetupConnect)
-        waitFor("the search") { onScreen { it.sheet() } != null }
+        // The PC was found, but nobody has clicked there yet. Both have to say so.
+        waitFor("what to do on the PC") {
+            onScreen { it.sheet()?.findViewById<TextView>(R.id.tvPairingTitle)?.text?.toString() } ==
+                string(R.string.pairing_found_title)
+        }
+        assertTrue(!handy.status.isNull("pair_request"))
         screenshot("1-searching")
 
         handy.tell("pair")
@@ -173,6 +179,28 @@ class PhoneMicAppTest {
         assertTrue(!state.isDictating)
         handy.tell("stop")
         assertEquals(emptyList<Int>(), handy.recordedFrames)
+    }
+
+    @Test
+    fun saysWhenNothingAnswersAndKeepsTryingTheAddressUsedLast() {
+        pair()
+        // Nobody ever answers the emulator's broadcasts, as on a network that loses them.
+        val port = Proxy(handy.route).use { it.route.port }
+        AppPrefs(ApplicationProvider.getApplicationContext()).run {
+            lastKnownPcIp = "127.0.0.1"
+            lastKnownPcPort = port
+        }
+        usb.close()
+        waitFor("the advice", timeoutMs = 60_000L) { textOf(R.id.tvStudioState) == string(R.string.no_answer) }
+        assertEquals(string(R.string.no_answer_detail), textOf(R.id.tvStudioSubtitle))
+        screenshot("8-no-answer")
+
+        Proxy(handy.route, port).use {
+            waitFor("the PC at its old address", timeoutMs = 20_000L) {
+                state.status == ServiceConnectionStatus.CONNECTED_WIFI
+            }
+            assertTrue(!state.noAnswer)
+        }
     }
 
     @Test

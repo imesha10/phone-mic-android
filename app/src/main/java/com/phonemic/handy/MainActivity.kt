@@ -734,8 +734,9 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
         val gainDbInt = prefs.whisperConfig.gainDb.toInt()
         val bufferedSecStr = String.format(Locale.US, "%.1f", state.bufferedAudioMs / 1000f)
 
-        // The reasons for a refusal are whole sentences, unlike the other titles.
-        binding.tvStudioState.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (state.refusal != null) 20f else 28f)
+        // The reasons for not being connected are whole sentences, unlike the other titles.
+        val isSentence = state.refusal != null || (waveformMode == WaveformMode.SEARCHING && state.noAnswer)
+        binding.tvStudioState.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isSentence) 20f else 28f)
 
         when (waveformMode) {
             WaveformMode.ACTIVE -> {
@@ -782,6 +783,9 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
                     binding.tvStudioSubtitle.text = getString(R.string.studio_sub_syncing, bufferedSecStr)
                 } else if (state.refusal != null) {
                     showRefusal(state.refusal)
+                } else if (state.noAnswer) {
+                    binding.tvStudioState.setText(R.string.no_answer)
+                    binding.tvStudioSubtitle.setText(R.string.no_answer_detail)
                 } else {
                     binding.tvStudioState.setText(R.string.studio_state_searching)
                     binding.tvStudioSubtitle.text = state.errorMessage ?: getString(R.string.studio_sub_searching)
@@ -1064,8 +1068,7 @@ class MainActivity : AppCompatActivity(), SettingsBottomSheet.Host, WhisperSetti
     // --- SettingsBottomSheet.Host & WhisperSettingsBottomSheet.Host ---
 
     override fun onUnpairRequested() {
-        pairingStore.forget()
-        prefs.lastKnownPcIp = ""
+        pairingStore.forget() // Not its address, which helps to find it again.
         val state = MicStreamService.uiState.value
         if (state.isActive) {
             sendServiceAction(MicStreamService.ACTION_DISCONNECT)

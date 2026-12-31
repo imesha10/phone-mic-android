@@ -23,7 +23,9 @@ data class ConnectionSnapshot(
     val transport: ConnectionTransport = ConnectionTransport.NONE,
     val hostName: String = "",
     /** Why the PC can't be used, although one was found. */
-    val refusal: Refusal? = null
+    val refusal: Refusal? = null,
+    /** Nothing has answered for a while. */
+    val noAnswer: Boolean = false
 )
 
 /**
@@ -212,7 +214,8 @@ class TransportManager(
                 continue
             }
 
-            onStateChanged(ConnectionSnapshot(false, refusal = lastRefusal))
+            val noAnswer = lastRefusal == null && RetryPolicy.isUnanswered(searchMissCount)
+            onStateChanged(ConnectionSnapshot(false, refusal = lastRefusal, noAnswer = noAnswer))
             val roundStart = SystemClock.elapsedRealtime()
             var refusal: Refusal? = null
             finder.search visit@{ route ->

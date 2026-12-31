@@ -116,7 +116,10 @@ class HandyInteropTest {
     @Test
     fun waitsForThePcToStartPairing() {
         val attempt = Attempt()
-        waitFor("a search") { attempt.states.size > 1 }
+        waitFor("both to say what's missing") {
+            attempt.state == PairingState.Searching(Refusal.NOT_PAIRING) &&
+                handy.status.optString("pair_request") == "Test phone"
+        }
         handy.tell("pair")
         attempt.compare()
         attempt.cancel()

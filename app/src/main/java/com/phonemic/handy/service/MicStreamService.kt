@@ -65,7 +65,9 @@ data class ServiceUiState(
     val dictationStartedElapsedMs: Long = 0L,
     val errorMessage: String? = null,
     /** Why the PC can't be used. Outlives the service if this phone isn't paired any more. */
-    val refusal: Refusal? = null
+    val refusal: Refusal? = null,
+    /** Searching, but nothing has answered for a while. */
+    val noAnswer: Boolean = false
 ) {
     val isActive: Boolean
         get() = status != ServiceConnectionStatus.DISCONNECTED
@@ -590,7 +592,8 @@ class MicStreamService : Service() {
                 whisperMode = currentWhisper,
                 dictationStartedElapsedMs = 0L,
                 errorMessage = null,
-                refusal = null
+                refusal = null,
+                noAnswer = false
             )
         }
         syncPowerLocks()
@@ -616,7 +619,12 @@ class MicStreamService : Service() {
             else -> ServiceConnectionStatus.SEARCHING
         }
         _uiState.update {
-            it.copy(status = status, hostName = snapshot.hostName, refusal = snapshot.refusal)
+            it.copy(
+                status = status,
+                hostName = snapshot.hostName,
+                refusal = snapshot.refusal,
+                noAnswer = snapshot.noAnswer
+            )
         }
 
         if (snapshot.connected) {
@@ -714,7 +722,8 @@ class MicStreamService : Service() {
                 bufferedAudioMs = 0,
                 dictationStartedElapsedMs = 0L,
                 errorMessage = null,
-                refusal = refusal
+                refusal = refusal,
+                noAnswer = false
             )
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -763,6 +772,7 @@ class MicStreamService : Service() {
         val subtitle = when {
             state.isBufferingOffline -> getString(R.string.notif_subtitle_buffering)
             state.refusal != null -> getString(state.refusal.titleRes)
+            state.noAnswer -> getString(R.string.no_answer)
             state.errorMessage != null -> state.errorMessage
             state.hostName.isNotBlank() -> state.hostName
             else -> getString(R.string.notif_subtitle_waiting)
