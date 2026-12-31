@@ -1,9 +1,9 @@
 name: "Android Release Build & Sign"
 
+# Publishes a release when someone asks for one, and only if all tests pass.
+# Ordinary pushes don't start anything.
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -17,7 +17,13 @@ permissions:
   contents: write
 
 jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   build-and-release:
+    needs: tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

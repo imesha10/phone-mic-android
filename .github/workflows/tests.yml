@@ -2,9 +2,9 @@ name: "Tests"
 
 # Also runs this app against Handy's real connection code, on the build machine
 # and on emulators, so that a change to one app can't quietly break the other.
+# Runs before every release, or when someone starts it, but not on every push.
 on:
-  push:
-    branches: ["**"]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
